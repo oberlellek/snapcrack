@@ -13,3 +13,7 @@ build/
 # Private release keys must never be committed (the dev keystore in app/signing is intentional).
 *.jks
 release.keystore
+# Local deployment settings (contain hosts and secrets)
+deploy/ansible/inventory.ini
+deploy/ansible/group_vars/
+server/data/

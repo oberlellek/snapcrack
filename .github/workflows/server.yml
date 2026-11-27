@@ -1,0 +1,58 @@
+name: Server
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "server/**"
+      - "deploy/**"
+      - ".github/workflows/server.yml"
+  pull_request:
+    paths:
+      - "server/**"
+      - "deploy/**"
+  workflow_dispatch:
+
+concurrency:
+  group: server-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Format, vet, test
+        run: |
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Build Docker image
+        run: docker build -t snapcrack-server:ci .
+
+      - name: Smoke test the image
+        run: |
+          docker run -d --name snapcrack -e SNAPCRACK_INVITE_CODE=ci-invite-code -p 18080:8080 snapcrack-server:ci
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:18080/healthz && break; sleep 1; done
+          curl -fsS http://127.0.0.1:18080/v1/info
+          docker logs snapcrack
+
+      - name: Check Ansible playbook
+        working-directory: deploy/ansible
+        run: |
+          pipx install ansible-core > /dev/null
+          printf '[snapcrack]\nlocalhost ansible_connection=local\n' > /tmp/inventory.ini
+          ansible-playbook -i /tmp/inventory.ini snapcrack.yml --syntax-check

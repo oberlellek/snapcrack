@@ -1,0 +1,33 @@
+# Snapcrack server stack. Ansible copies this to the server together with ./server.
+# Variables come from .env next to this file (see deploy/README.md).
+name: snapcrack
+
+services:
+  server:
+    build: ./server
+    image: snapcrack-server:local
+    restart: unless-stopped
+    env_file: server.env
+    volumes:
+      - ./data:/data
+    ports:
+      # Only reachable from the host itself; nginx terminates TLS in front of it.
+      - "127.0.0.1:${SNAPCRACK_PORT:-8087}:8080"
+
+  # Optional: own UnifiedPush/ntfy server. Enabled with COMPOSE_PROFILES=ntfy in .env.
+  ntfy:
+    image: binwiederhier/ntfy:v2.38.3
+    profiles: ["ntfy"]
+    restart: unless-stopped
+    command: serve
+    environment:
+      NTFY_BASE_URL: ${NTFY_BASE_URL:-}
+      NTFY_BEHIND_PROXY: "true"
+      NTFY_CACHE_FILE: /var/cache/ntfy/cache.db
+      NTFY_CACHE_DURATION: "12h"
+      NTFY_ENABLE_LOGIN: "false"
+      NTFY_ENABLE_SIGNUP: "false"
+    volumes:
+      - ./ntfy:/var/cache/ntfy
+    ports:
+      - "127.0.0.1:${NTFY_PORT:-8088}:80"

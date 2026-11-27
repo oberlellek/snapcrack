@@ -1,0 +1,25 @@
+# Copy to group_vars/snapcrack.yml and adjust. That file is git-ignored.
+# Better: encrypt the invite code with `ansible-vault encrypt_string`.
+
+# Subdomain of the Snapcrack API (the app asks for https://<this>).
+snapcrack_domain: snap.example.org
+
+# Friends need this code once to create their account. At least 8 characters.
+snapcrack_invite_code: "change-me-please"
+
+# Undelivered messages are deleted after this many hours (delivered ones immediately).
+snapcrack_retention_hours: 168
+
+# Largest file (encrypted video) the server accepts, in MB.
+snapcrack_max_blob_mb: 200
+
+# Local ports on the server (only bound to 127.0.0.1).
+snapcrack_port: 8087
+
+# Own ntfy server for push notifications (UnifiedPush). Needs its own subdomain.
+snapcrack_ntfy_enabled: false
+snapcrack_ntfy_domain: push.example.org
+snapcrack_ntfy_port: 8088
+
+# Let the playbook write /etc/nginx/sites-available/snapcrack.conf.
+snapcrack_manage_nginx: true
