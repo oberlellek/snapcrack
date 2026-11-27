@@ -1,6 +1,7 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 // CI passes the GitHub run number so every build gets a higher version code.
@@ -68,6 +69,14 @@ android {
         compose = true
     }
 
+    testOptions {
+        unitTests.all {
+            // Integration test against a locally running server (see ProtocolIntegrationTest).
+            it.environment("SNAPCRACK_TEST_SERVER", System.getenv("SNAPCRACK_TEST_SERVER") ?: "")
+            it.environment("SNAPCRACK_TEST_INVITE", System.getenv("SNAPCRACK_TEST_INVITE") ?: "")
+        }
+    }
+
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
@@ -96,6 +105,18 @@ dependencies {
 
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.ui)
+
+    implementation(libs.androidx.lifecycle.process)
+    implementation(libs.androidx.work)
+    implementation(libs.kotlinx.serialization.json)
+    implementation(libs.okhttp)
+    implementation(libs.okhttp.sse)
+    implementation(libs.tink.android)
+    // The connector pulls in the JVM flavour of Tink; tink-android has the same API and is
+    // made for Android (shaded protobuf-lite with R8 rules), so use that one only.
+    implementation(libs.unifiedpush) {
+        exclude(group = "com.google.crypto.tink", module = "tink")
+    }
 
     testImplementation(libs.junit)
 }
