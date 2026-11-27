@@ -1,0 +1,103 @@
+name: Android APK
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      # Needed to publish the rolling "latest-build" release from main.
+      contents: write
+    env:
+      SNAPCRACK_VERSION_CODE: ${{ github.run_number }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Install Android SDK packages
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "platforms;android-37.2" "build-tools;37.0.0" > /dev/null
+
+      - name: Use private signing key if configured
+        env:
+          KEYSTORE_BASE64: ${{ secrets.SNAPCRACK_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.SNAPCRACK_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SNAPCRACK_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.SNAPCRACK_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            {
+              echo "SNAPCRACK_KEYSTORE_FILE=$RUNNER_TEMP/release.keystore"
+              echo "SNAPCRACK_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+              echo "SNAPCRACK_KEY_ALIAS=$KEY_ALIAS"
+              echo "SNAPCRACK_KEY_PASSWORD=$KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "Signing with the private key from repository secrets."
+          else
+            echo "No private key configured, signing with the dev keystore from the repo."
+          fi
+
+      - name: Build, test and lint
+        run: ./gradlew assembleRelease assembleDebug testDebugUnitTest lintDebug
+
+      - name: Validate GLSL shaders
+        run: |
+          sudo apt-get install -y -qq glslang-tools > /dev/null
+          for f in app/build/shaders/*; do
+            glslangValidator "$f" > /dev/null || { glslangValidator "$f"; exit 1; }
+          done
+          echo "All $(ls app/build/shaders | wc -l) shaders compile."
+
+      - name: Collect APKs
+        run: |
+          mkdir dist
+          cp app/build/outputs/apk/release/app-release.apk dist/snapcrack.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/snapcrack-debug.apk
+          ls -la dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: snapcrack-${{ github.run_number }}
+          path: dist/*.apk
+          retention-days: 30
+
+      - name: Upload lint report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lint-report-${{ github.run_number }}
+          path: app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # A fixed download link for phones: .../releases/download/latest-build/snapcrack.apk
+      - name: Publish rolling release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest-build --yes --cleanup-tag || true
+          gh release create latest-build dist/snapcrack.apk \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "Neuester Build #${{ github.run_number }}" \
+            --notes "Automatisch gebaut aus ${GITHUB_SHA::7}. Installieren: snapcrack.apk auf dem Handy herunterladen und öffnen."
