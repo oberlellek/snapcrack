@@ -34,6 +34,7 @@ import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import io.github.oberlellek.snapcrack.camera.gl.FilterProcessor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -80,13 +81,24 @@ class SnapCamera(private val context: Context) {
     fun setTargetFps(fps: Int) = _state.update { it.copy(targetFps = fps) }
 
     suspend fun bind(owner: LifecycleOwner, previewView: PreviewView) {
+        try {
+            bindInternal(owner, previewView)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Camera start failed", e)
+            _state.update { it.copy(bound = false, error = "Kamera-Fehler: ${e.message ?: e.javaClass.simpleName}") }
+        }
+    }
+
+    private suspend fun bindInternal(owner: LifecycleOwner, previewView: PreviewView) {
         val provider = provider ?: ProcessCameraProvider.awaitInstance(context).also { provider = it }
         provider.unbindAll()
         camera = null
 
         val wanted = _state.value
         var selector = if (wanted.front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-        if (!provider.hasCamera(selector)) {
+        if (!runCatching { provider.hasCamera(selector) }.getOrDefault(false)) {
             selector = if (wanted.front) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
         }
         val isFront = selector == CameraSelector.DEFAULT_FRONT_CAMERA
