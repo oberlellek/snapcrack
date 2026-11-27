@@ -1,8 +1,6 @@
 package io.github.oberlellek.snapcrack.ui
 
 import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import android.view.WindowManager
 import androidx.camera.video.Recording
 import androidx.camera.video.VideoRecordEvent
@@ -636,8 +634,6 @@ private fun DebugOverlay(lines: List<String>, modifier: Modifier = Modifier) {
 
 private fun android.util.Size?.str() = if (this == null) "–" else "${width}×$height"
 
-private fun Context.findActivity(): Activity? =
-    generateSequence(this) { (it as? ContextWrapper)?.baseContext }.filterIsInstance<Activity>().firstOrNull()
 
 private fun Activity.setScreenBrightness(value: Float?) {
     window.attributes = window.attributes.apply {

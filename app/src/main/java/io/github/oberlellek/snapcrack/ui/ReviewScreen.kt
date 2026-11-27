@@ -64,6 +64,7 @@ import androidx.media3.ui.PlayerView
 import io.github.oberlellek.snapcrack.media.Capture
 import io.github.oberlellek.snapcrack.media.Gallery
 import io.github.oberlellek.snapcrack.media.VideoInfo
+import io.github.oberlellek.snapcrack.ui.theme.Accent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -72,12 +73,13 @@ import java.io.File
 import java.util.Locale
 
 @Composable
-fun ReviewScreen(capture: Capture, onClose: () -> Unit) {
+fun ReviewScreen(capture: Capture, onClose: () -> Unit, onSend: (seconds: Int?) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var saved by remember(capture) { mutableStateOf(false) }
     var saving by remember(capture) { mutableStateOf(false) }
     var message by remember(capture) { mutableStateOf<String?>(null) }
+    var seconds by remember(capture) { mutableStateOf<Int?>(10) }
 
     val info by produceState<String?>(null, capture) {
         value = withContext(Dispatchers.IO) {
@@ -107,6 +109,19 @@ fun ReviewScreen(capture: Capture, onClose: () -> Unit) {
                 .padding(12.dp),
         ) {
             ActionCircle(Icons.Filled.Close, "Verwerfen", onClick = onClose)
+            if (capture is Capture.Photo) {
+                Spacer(Modifier.height(10.dp))
+                // How long the recipient sees the photo.
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .clickable { seconds = TIMER_STEPS[(TIMER_STEPS.indexOf(seconds) + 1) % TIMER_STEPS.size] }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text("⏱ " + (seconds?.let { "$it s" } ?: "∞"), color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
+            }
             info?.let {
                 Spacer(Modifier.height(10.dp))
                 Text(
@@ -158,7 +173,7 @@ fun ReviewScreen(capture: Capture, onClose: () -> Unit) {
                         .onFailure { message = "Speichern fehlgeschlagen: ${it.message}" }
                 }
             }
-            SendButton()
+            SendButton(onClick = { onSend(if (capture is Capture.Photo) seconds else null) })
         }
     }
 }
@@ -215,24 +230,27 @@ private fun ActionCircle(icon: ImageVector, description: String, enabled: Boolea
     }
 }
 
+private val TIMER_STEPS = listOf<Int?>(3, 5, 10, null)
+
 @Composable
-private fun SendButton() {
+private fun SendButton(onClick: () -> Unit) {
     Row(
         Modifier
             .height(52.dp)
             .clip(RoundedCornerShape(26.dp))
-            .background(Color.White.copy(alpha = 0.15f))
-            .padding(horizontal = 20.dp),
+            .background(Accent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 22.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("Senden (bald)", color = Color.White.copy(alpha = 0.55f), fontWeight = FontWeight.SemiBold)
+        Text("Senden", color = Color.White, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.width(8.dp))
-        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = Color.White.copy(alpha = 0.55f))
+        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = Color.White)
     }
 }
 
 /** Decodes a JPEG and applies its EXIF rotation/mirroring so it displays upright. */
-private fun decodeUpright(file: File): Bitmap? {
+internal fun decodeUpright(file: File): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(file.absolutePath, bounds)
     var sample = 1

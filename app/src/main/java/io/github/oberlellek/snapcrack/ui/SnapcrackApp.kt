@@ -29,6 +29,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,18 +46,47 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.oberlellek.snapcrack.Prefs
 import io.github.oberlellek.snapcrack.camera.SnapCamera
 import io.github.oberlellek.snapcrack.media.Capture
 import io.github.oberlellek.snapcrack.media.CaptureFiles
+import io.github.oberlellek.snapcrack.messaging.Messenger
+import io.github.oberlellek.snapcrack.messaging.Push
+
+/** Where the user is. The app keeps a simple back stack of these. */
+sealed interface Screen {
+    data object Camera : Screen
+    data class Review(val capture: Capture) : Screen
+    data class SendTo(val capture: Capture, val seconds: Int?) : Screen
+    data object Chats : Screen
+    data class Chat(val peerId: String) : Screen
+    data class Viewer(val peerId: String) : Screen
+    data object Friends : Screen
+    data object Settings : Screen
+    data class Onboarding(val next: Screen) : Screen
+}
+
+private val Screen.needsAccount: Boolean
+    get() = this is Screen.SendTo || this is Screen.Chats || this is Screen.Chat || this is Screen.Friends ||
+        this is Screen.Settings || this is Screen.Viewer
 
 @Composable
-fun SnapcrackApp(camera: SnapCamera, prefs: Prefs, crashReport: String?) {
+fun SnapcrackApp(
+    camera: SnapCamera,
+    prefs: Prefs,
+    messenger: Messenger,
+    crashReport: String?,
+    openChatsRequest: Int,
+) {
     val context = LocalContext.current
     var crash by remember { mutableStateOf(crashReport) }
     var hasCamera by remember { mutableStateOf(context.granted(Manifest.permission.CAMERA)) }
     var askedOnce by remember { mutableStateOf(false) }
-    var capture by remember { mutableStateOf<Capture?>(null) }
+    val stack = remember { mutableStateListOf<Screen>(Screen.Camera) }
+    val account by messenger.account.collectAsStateWithLifecycle()
+    val requests by messenger.requests.collectAsStateWithLifecycle()
+    val unread by rememberQuery(messenger) { messenger.db.unreadCount() }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -68,6 +98,22 @@ fun SnapcrackApp(camera: SnapCamera, prefs: Prefs, crashReport: String?) {
         permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
     }
 
+    fun go(screen: Screen) {
+        stack.add(if (screen.needsAccount && account == null) Screen.Onboarding(screen) else screen)
+    }
+
+    fun back() {
+        val top = stack.removeAt(stack.lastIndex)
+        if (top is Screen.Review) top.capture.file.delete()
+        if (stack.isEmpty()) stack.add(Screen.Camera)
+    }
+
+    fun reset(vararg screens: Screen) {
+        stack.clear()
+        stack.add(Screen.Camera)
+        screens.forEach { go(it) }
+    }
+
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         hasCamera = context.granted(Manifest.permission.CAMERA)
     }
@@ -75,19 +121,83 @@ fun SnapcrackApp(camera: SnapCamera, prefs: Prefs, crashReport: String?) {
         CaptureFiles.clear(context)
         if (!hasCamera) requestPermissions()
     }
+    LaunchedEffect(openChatsRequest) {
+        if (openChatsRequest > 0) reset(Screen.Chats)
+    }
+    // UnifiedPush asks apps to re-register on every start.
+    LaunchedEffect(account?.userId) {
+        val activity = context.findActivity() ?: return@LaunchedEffect
+        if (account == null) return@LaunchedEffect
+        val status = Push.status(activity)
+        if (status == Push.STATUS_ACTIVE || (status == Push.STATUS_NO_DISTRIBUTOR && Push.distributors(activity).isNotEmpty())) {
+            Push.setUp(activity)
+        }
+    }
+
+    BackHandler(enabled = stack.size > 1) { back() }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        val current = capture
-        when {
-            !hasCamera -> PermissionScreen(askedOnce = askedOnce, onRequest = requestPermissions)
-            current != null -> {
-                BackHandler { current.file.delete(); capture = null }
-                ReviewScreen(
-                    capture = current,
-                    onClose = { current.file.delete(); capture = null },
+        when (val top = stack.last()) {
+            Screen.Camera -> if (!hasCamera) {
+                PermissionScreen(askedOnce = askedOnce, onRequest = requestPermissions)
+            } else {
+                CameraScreen(
+                    camera = camera,
+                    prefs = prefs,
+                    onCaptured = { go(Screen.Review(it)) },
+                    unreadCount = unread ?: 0,
+                    pendingFriendRequests = requests?.incoming?.size ?: 0,
+                    onOpenChats = { go(Screen.Chats) },
+                    onOpenFriends = { go(Screen.Friends) },
                 )
             }
-            else -> CameraScreen(camera = camera, prefs = prefs, onCaptured = { capture = it }, unreadCount = 0, pendingFriendRequests = 0, onOpenChats = {}, onOpenFriends = {})
+            is Screen.Review -> ReviewScreen(
+                capture = top.capture,
+                onClose = { back() },
+                onSend = { seconds -> go(Screen.SendTo(top.capture, seconds)) },
+            )
+            is Screen.SendTo -> SendToScreen(
+                messenger = messenger,
+                onBack = { stack.removeAt(stack.lastIndex) },
+                onOpenFriends = { go(Screen.Friends) },
+                onSend = { recipients ->
+                    messenger.sendSnap(top.capture.file, top.capture is Capture.Video, top.seconds, recipients)
+                    reset(Screen.Chats)
+                },
+            )
+            Screen.Chats -> ChatsScreen(
+                messenger = messenger,
+                onBack = { back() },
+                onOpenChat = { go(Screen.Chat(it)) },
+                onOpenSnaps = { go(Screen.Viewer(it)) },
+                onOpenFriends = { go(Screen.Friends) },
+                onOpenSettings = { go(Screen.Settings) },
+            )
+            is Screen.Chat -> ChatScreen(
+                messenger = messenger,
+                peerId = top.peerId,
+                onBack = { back() },
+                onOpenSnaps = { go(Screen.Viewer(top.peerId)) },
+            )
+            is Screen.Viewer -> SnapViewer(messenger = messenger, peerId = top.peerId, onClose = { back() })
+            Screen.Friends -> FriendsScreen(
+                messenger = messenger,
+                onBack = { back() },
+                onOpenChat = { go(Screen.Chat(it)) },
+            )
+            Screen.Settings -> SettingsScreen(
+                messenger = messenger,
+                onBack = { back() },
+                onAccountDeleted = { reset() },
+            )
+            is Screen.Onboarding -> OnboardingScreen(
+                messenger = messenger,
+                onBack = { back() },
+                onDone = {
+                    stack.removeAt(stack.lastIndex)
+                    stack.add(top.next)
+                },
+            )
         }
     }
 

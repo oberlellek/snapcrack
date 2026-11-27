@@ -56,8 +56,33 @@ jobs:
             echo "No private key configured, signing with the dev keystore from the repo."
           fi
 
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      # The app's integration tests (protocol + two simulated phones) run against a real server.
+      - name: Start a test server
+        run: |
+          cd server && go build -o "$RUNNER_TEMP/snapcrack-server" .
+          mkdir -p "$RUNNER_TEMP/server-data"
+          SNAPCRACK_DATA_DIR="$RUNNER_TEMP/server-data" SNAPCRACK_INVITE_CODE=ci-integration-invite \
+            SNAPCRACK_LISTEN=127.0.0.1:18080 nohup "$RUNNER_TEMP/snapcrack-server" > "$RUNNER_TEMP/server.log" 2>&1 &
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:18080/healthz && break; sleep 1; done
+
       - name: Build, test and lint
+        env:
+          SNAPCRACK_TEST_SERVER: http://127.0.0.1:18080
+          SNAPCRACK_TEST_INVITE: ci-integration-invite
         run: ./gradlew assembleRelease assembleDebug testDebugUnitTest lintDebug
+
+      - name: Check that integration tests really ran
+        run: |
+          for t in ProtocolIntegrationTest MessengerFlowTest; do
+            f=$(ls app/build/test-results/testDebugUnitTest/*$t.xml)
+            grep -q 'skipped="0"' "$f" || { echo "$t was skipped"; cat "$f"; exit 1; }
+          done
+          tail -5 "$RUNNER_TEMP/server.log"
 
       - name: Validate GLSL shaders
         run: |
@@ -79,6 +104,15 @@ jobs:
           name: snapcrack-${{ github.run_number }}
           path: dist/*.apk
           retention-days: 30
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-${{ github.run_number }}
+          path: app/build/reports/tests/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload lint report
         if: always()

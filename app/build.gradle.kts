@@ -70,6 +70,7 @@ android {
     }
 
     testOptions {
+        unitTests.isIncludeAndroidResources = true
         unitTests.all {
             // Integration test against a locally running server (see ProtocolIntegrationTest).
             it.environment("SNAPCRACK_TEST_SERVER", System.getenv("SNAPCRACK_TEST_SERVER") ?: "")
@@ -119,4 +120,5 @@ dependencies {
     }
 
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
 }

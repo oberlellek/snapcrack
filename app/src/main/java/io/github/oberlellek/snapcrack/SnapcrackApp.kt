@@ -3,6 +3,12 @@ package io.github.oberlellek.snapcrack
 import android.app.Application
 import android.content.Context
 import android.os.Build
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
+import io.github.oberlellek.snapcrack.messaging.Messenger
+import io.github.oberlellek.snapcrack.messaging.Notifier
+import io.github.oberlellek.snapcrack.messaging.SyncWorker
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -11,9 +17,21 @@ import java.util.Date
 import java.util.Locale
 
 class SnapcrackApp : Application() {
+    val messenger: Messenger by lazy { Messenger(this) }
+
     override fun onCreate() {
         super.onCreate()
         CrashLog.install(this)
+        Notifier.createChannels(this)
+        SyncWorker.schedulePeriodic(this)
+        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) = messenger.onForeground()
+            override fun onStop(owner: LifecycleOwner) = messenger.onBackground()
+        })
+    }
+
+    companion object {
+        fun messenger(context: Context): Messenger = (context.applicationContext as SnapcrackApp).messenger
     }
 }
 

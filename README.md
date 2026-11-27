@@ -3,7 +3,18 @@
 Eine schlanke, private Snap-App für den Freundeskreis: Kamera auf, Filter drauf, Foto oder Video an Freunde schicken.
 Flüssig, ohne Werbung, ohne Feed, Ende-zu-Ende-verschlüsselt und so viel wie möglich lokal auf dem Handy.
 
-> **Status: Kamera-Prototyp (Phase 1).** Aufnehmen, Filter und Speichern funktionieren. Senden, Freunde und Chat kommen in Phase 2.
+> **Status: Phase 2.** Kamera mit Filtern, Freunde, Ende-zu-Ende-verschlüsselte Snaps und Chat, Lese-, Screenshot- und
+> Speicher-Benachrichtigungen. Der Server ist ein kleiner selbst gehosteter Briefkasten ([`deploy/`](deploy/README.md)).
+
+## Loslegen
+
+1. **Server aufsetzen:** siehe [`deploy/README.md`](deploy/README.md) (Docker Compose + Ansible + nginx).
+2. **App installieren** (siehe unten) und unten links auf das Chat-Symbol tippen.
+3. **Konto erstellen:** Server-Adresse (z. B. `snap.example.org`), Benutzername und den Einladungscode deines Servers eingeben.
+4. **Freunde hinzufügen:** Person-Symbol → Benutzername eingeben. Sobald die andere Seite zustimmt, könnt ihr euch Snaps schicken.
+5. **Push-Benachrichtigungen:** [ntfy](https://ntfy.sh) installieren (F-Droid oder Play Store), dann in Snapcrack unter
+   *Einstellungen → Push einrichten*. Ohne ntfy kommen neue Snaps beim Öffnen der App und etwa alle 30 Minuten.
+6. **Sicherheitsnummer vergleichen:** im Chat über ⓘ. Ist sie auf beiden Handys gleich, kann niemand mitlesen, auch nicht der Server.
 
 ## Installieren
 
@@ -19,10 +30,11 @@ Flüssig, ohne Werbung, ohne Feed, Ende-zu-Ende-verschlüsselt und so viel wie m
 
 | Geste | Aktion |
 |---|---|
-| Auslöser **tippen** | Foto |
+| Auslöser **tippen** | Foto (direkt aus der gefilterten Vorschau, ohne Auslöseverzögerung) |
 | Auslöser **halten** | Video (max. 60 s), loslassen beendet |
 | Beim Halten **nach oben wischen** | Zoom während der Aufnahme |
 | Vorschau **links/rechts wischen** | Filter wechseln |
+| Vorschau **tippen** oder zoomen | Fokus und Zoom-Tasten 0,5× / 1× / 2× einblenden |
 | **Zwei Finger** | Zoom |
 | **Tippen** in die Vorschau | Fokus/Belichtung auf diesen Punkt |
 | **Doppeltippen** | Kamera wechseln |
@@ -35,12 +47,27 @@ Das **Diagnose-Overlay** (ⓘ) zeigt live:
 
 * **Vorschau-fps:** wie viele Bilder pro Sekunde die Filter-Pipeline tatsächlich schafft. Ziel: 60 bzw. 30, auch mit Filtern wie *VHS* oder *Comic*.
 * **Modus:** ob 60 fps fix gebunden wurde oder das Gerät zurückfallen musste und ob die Filter aktiv sind.
+* **fps Kamera / fps Session:** welche Bildraten die Kamera meldet und welche davon in unserer Kombination (Vorschau + Video + Filter) erlaubt sind.
+  Fehlt dort „60“, gibt der Hersteller 60 fps für Drittanbieter-Apps nicht frei.
 * **Stream-, Video- und Fotoauflösung**, **GPU-Name**.
 
 Nach einer Videoaufnahme zeigt die Vorschau oben links die **technischen Daten der Datei**: Auflösung, echte fps, Bitrate, Tonformat (Codec, kbit/s, Mono/Stereo).
 Damit lässt sich die Tonqualität direkt mit Snapchat vergleichen.
 
 Stürzt die App ab, erscheint beim nächsten Start der Fehlerbericht zum Kopieren. Den einfach weiterschicken.
+
+## Wie Snaps verschickt werden
+
+1. Die App verschlüsselt Foto oder Video mit einem neuen Zufallsschlüssel (AES-256-GCM, gestreamt) und lädt die Datei **einmal** hoch.
+2. Für jeden Empfänger packt sie den Schlüssel und die Infos (Foto/Video, Anzeigedauer) in einen „Umschlag“.
+   Der Umschlag wird mit dem eigenen Ed25519-Schlüssel signiert und mit HPKE (X25519 + ChaCha20-Poly1305) für genau diesen Empfänger verschlüsselt.
+3. Der Server weckt den Empfänger per ntfy (ohne Inhalt) oder per Live-Verbindung, wenn die App offen ist.
+4. Das Handy des Empfängers holt Umschlag und Datei, prüft die Signatur, entschlüsselt alles und **bestätigt den Empfang**.
+   Der Server löscht beides sofort. Was nie abgeholt wird, löscht er nach 7 Tagen.
+5. Nach dem Ansehen löscht die App den Snap auch auf dem Handy, außer er wurde gespeichert. Der Absender erfährt „geöffnet“,
+   „Screenshot“ (Android 14+) oder „gespeichert“, ebenfalls Ende-zu-Ende-verschlüsselt.
+
+Chats bleiben nur lokal auf den Handys. Private Schlüssel und der Login-Token liegen verschlüsselt mit einem Schlüssel aus dem Android-Keystore.
 
 ## Technik
 
@@ -52,7 +79,10 @@ Stürzt die App ab, erscheint beim nächsten Start der Fehlerbericht zum Kopiere
 * **Filter** sind kleine GLSL-Funktionen in [`Filters.kt`](app/src/main/java/io/github/oberlellek/snapcrack/camera/filter/Filters.kt). Ein neuer Filter ist ein neuer Eintrag in der Liste.
 * **Video:** 1080p, 60 fps wenn das Gerät es in dieser Kombination kann (sonst automatisch), H.264 mit 16 bzw. 10 Mbit/s.
 * **Ton:** Mikrofonquelle `CAMCORDER` (nicht das Telefonie-Profil mit aggressiver Rauschunterdrückung), AAC mit 192 kbit/s, Stereo wenn verfügbar.
-* Aufnahmen liegen nur im App-Cache, bis man sie speichert oder verwirft. Keine Cloud-Backups (`data_extraction_rules.xml`).
+* Aufnahmen liegen nur im App-Cache, bis man sie speichert, verschickt oder verwirft. Keine Cloud-Backups (`data_extraction_rules.xml`).
+* **Verschlüsselung:** [Tink](https://github.com/tink-crypto/tink-java) (`crypto/Crypto.kt`), **Netz:** OkHttp + kotlinx.serialization (`net/Api.kt`),
+  **Chats:** lokales SQLite (`data/Db.kt`), **Push:** [UnifiedPush](https://unifiedpush.org) (`messaging/Background.kt`).
+* **Server:** Go + SQLite, siehe [`server/`](server) und [`deploy/`](deploy/README.md).
 
 ## Bauen
 
@@ -61,11 +91,20 @@ Stürzt die App ab, erscheint beim nächsten Start der Fehlerbericht zum Kopiere
 ./gradlew testDebugUnitTest lintDebug
 ```
 
+Mit laufendem Server testen die Integrationstests das komplette Protokoll, inklusive zweier simulierter Handys (Robolectric):
+
+```bash
+(cd server && SNAPCRACK_DATA_DIR=/tmp/snapcrack SNAPCRACK_INVITE_CODE=integration-invite SNAPCRACK_LISTEN=127.0.0.1:18080 go run .) &
+SNAPCRACK_TEST_SERVER=http://127.0.0.1:18080 SNAPCRACK_TEST_INVITE=integration-invite ./gradlew testDebugUnitTest
+```
+
 Benötigt JDK 21 und das Android SDK (Plattform `android-37.2`).
 
 ### CI
 
-[`.github/workflows/android.yml`](.github/workflows/android.yml) baut bei jedem Push beide APKs, führt Tests und Lint aus und prüft alle Shader mit `glslangValidator`.
+[`.github/workflows/android.yml`](.github/workflows/android.yml) baut bei jedem Push beide APKs, startet einen Testserver, führt alle Tests
+(inklusive Integrationstests) und Lint aus und prüft alle Shader mit `glslangValidator`.
+[`.github/workflows/server.yml`](.github/workflows/server.yml) testet den Server, baut das Docker-Image und prüft das Ansible-Playbook.
 Auf `main` wird außerdem das Pre-Release `latest-build` mit der aktuellen APK ersetzt.
 
 ### Signatur
@@ -91,8 +130,9 @@ Damit Updates sich über die vorherige Version installieren lassen, muss jede AP
 ## Fahrplan
 
 1. **Kamera-Prototyp** ✅ Filter-Pipeline, Foto/Video, 60 fps, guter Ton, Diagnose
-2. **Senden & Empfangen:** Konten, Freunde per Einladungslink/QR, Ende-zu-Ende-verschlüsselte Snaps und Text-Chat,
-   Lesebestätigung löscht den Snap sofort vom Server, Benachrichtigung bei Screenshot und beim Speichern
+2. **Senden & Empfangen** ✅ Konten, Freunde, Ende-zu-Ende-verschlüsselte Snaps und Text-Chat, Löschen nach Zustellung,
+   Benachrichtigung bei Screenshot und beim Speichern, Push über UnifiedPush/ntfy
+   * offen: Freunde per QR-Code, Variante mit Google-Push (FCM) für Freunde ohne ntfy
 3. **Musik:** eigene lokale Tracks unter Snaps legen (Ausschnitt wählen, Lautstärke mischen)
 4. **Gesichtsfilter** (MediaPipe, läuft ohne Google-Dienste) und Verzerrungen
 5. iOS
