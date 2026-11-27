@@ -5,11 +5,12 @@ import androidx.camera.core.CameraEffect
 import io.github.oberlellek.snapcrack.camera.gl.FilterProcessor
 
 /**
- * Plugs [FilterProcessor] into CameraX for preview, video and photo at once. CameraX shares one
- * camera stream between the three, so what you see is exactly what gets recorded.
+ * Plugs [FilterProcessor] into CameraX for preview and video at once. CameraX shares one camera
+ * stream between both, so what you see is exactly what gets recorded. Photos are taken from the
+ * filtered preview.
  */
 class FilterEffect(processor: FilterProcessor) : CameraEffect(
-    PREVIEW or VIDEO_CAPTURE or IMAGE_CAPTURE,
+    PREVIEW or VIDEO_CAPTURE,
     processor.executor,
     processor,
     { error ->

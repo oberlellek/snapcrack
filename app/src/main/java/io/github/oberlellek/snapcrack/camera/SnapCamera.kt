@@ -3,6 +3,7 @@ package io.github.oberlellek.snapcrack.camera
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.util.Log
 import android.util.Range
 import android.util.Size
@@ -11,8 +12,6 @@ import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
-import androidx.camera.core.ImageCapture
-import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.MeteringPoint
 import androidx.camera.core.MirrorMode
 import androidx.camera.core.Preview
@@ -35,6 +34,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import io.github.oberlellek.snapcrack.camera.gl.FilterProcessor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -49,7 +50,9 @@ data class CameraState(
     val boundMode: String = "",
     val filtersActive: Boolean = false,
     val videoSize: Size? = null,
-    val photoSize: Size? = null,
+    /** Frame rate ranges the camera hardware reports, and the ones usable with our session. */
+    val deviceFpsRanges: String = "",
+    val sessionFpsRanges: String = "",
     val hasFlashUnit: Boolean = false,
     val zoomRatio: Float = 1f,
     val minZoom: Float = 1f,
@@ -70,7 +73,6 @@ class SnapCamera(private val context: Context) {
 
     private var provider: ProcessCameraProvider? = null
     private var camera: Camera? = null
-    private var imageCapture: ImageCapture? = null
     private var videoCapture: VideoCapture<Recorder>? = null
     private var zoomOwner: LifecycleOwner? = null
 
@@ -103,38 +105,46 @@ class SnapCamera(private val context: Context) {
         }
         val isFront = selector == CameraSelector.DEFAULT_FRONT_CAMERA
 
+        val cameraInfo = provider.getCameraInfo(selector)
+        val deviceRanges = runCatching { cameraInfo.supportedFrameRateRanges }.getOrDefault(emptySet())
+
         // Tried in order until one binds. Real devices differ a lot in which combinations of
-        // filters, 60 fps and simultaneous photo+video they support.
+        // filters and frame rates they support. Only preview + video are bound: photos are taken
+        // from the (filtered) preview, which keeps the camera session as light as possible.
         val attempts = buildList {
-            if (wanted.targetFps == 60) add(Attempt(effects = true, fps60 = true))
-            add(Attempt(effects = true, fps60 = false))
-            add(Attempt(effects = false, fps60 = false))
+            if (wanted.targetFps == 60) add(Attempt(effects = true, fps = FPS_60))
+            add(Attempt(effects = true, fps = FPS_30))
+            add(Attempt(effects = true, fps = null))
+            add(Attempt(effects = false, fps = null))
         }
 
         var lastError: Throwable? = null
+        var sessionRanges: Set<Range<Int>> = emptySet()
         for (attempt in attempts) {
-            val useCases = createUseCases(previewView, fps60 = attempt.fps60)
+            val useCases = createUseCases(previewView, fps = attempt.fps?.upper ?: 30)
             val effects = if (attempt.effects) listOf(effect) else emptyList()
-            var fpsRange: Range<Int>? = null
-            if (attempt.fps60) {
+            if (attempt.fps != null) {
                 val probe = SessionConfig(useCases = useCases.all, effects = effects)
-                val supported = runCatching {
-                    provider.getCameraInfo(selector).getSupportedFrameRateRanges(probe)
-                }.getOrDefault(emptySet())
-                if (FPS_60 !in supported) {
-                    Log.i(TAG, "60 fps not supported in this configuration: $supported")
+                sessionRanges = runCatching { cameraInfo.getSupportedFrameRateRanges(probe) }.getOrDefault(emptySet())
+                if (attempt.fps !in sessionRanges) {
+                    Log.i(TAG, "${attempt.fps} not supported in this configuration: $sessionRanges")
                     continue
                 }
-                fpsRange = FPS_60
             }
             try {
-                val config = if (fpsRange != null) {
-                    SessionConfig(useCases = useCases.all, effects = effects, frameRateRange = fpsRange)
+                val config = if (attempt.fps != null) {
+                    SessionConfig(useCases = useCases.all, effects = effects, frameRateRange = attempt.fps)
                 } else {
                     SessionConfig(useCases = useCases.all, effects = effects)
                 }
                 val bound = provider.bindToLifecycle(owner, selector, config)
                 onBound(bound, owner, useCases, isFront, attempt)
+                _state.update {
+                    it.copy(
+                        deviceFpsRanges = deviceRanges.describe(),
+                        sessionFpsRanges = sessionRanges.describe(),
+                    )
+                }
                 return
             } catch (e: Exception) {
                 Log.w(TAG, "Binding failed for $attempt", e)
@@ -149,7 +159,6 @@ class SnapCamera(private val context: Context) {
 
     private fun onBound(bound: Camera, owner: LifecycleOwner, useCases: UseCases, isFront: Boolean, attempt: Attempt) {
         camera = bound
-        imageCapture = useCases.image
         videoCapture = useCases.video
 
         zoomOwner?.let { bound.cameraInfo.zoomState.removeObservers(it) }
@@ -166,7 +175,7 @@ class SnapCamera(private val context: Context) {
         }
 
         val mode = buildString {
-            append(if (attempt.fps60) "60 fps fix" else "fps automatisch")
+            append(attempt.fps?.let { "${it.upper} fps fix" } ?: "fps automatisch")
             append(if (attempt.effects) " · Filter an" else " · OHNE Filter (Fallback)")
         }
         _state.update {
@@ -176,7 +185,6 @@ class SnapCamera(private val context: Context) {
                 boundMode = mode,
                 filtersActive = attempt.effects,
                 videoSize = useCases.video.resolutionInfo?.resolution,
-                photoSize = useCases.image.resolutionInfo?.resolution,
                 hasFlashUnit = bound.cameraInfo.hasFlashUnit(),
                 error = if (attempt.effects) null else "Filter auf diesem Gerät nicht verfügbar",
             )
@@ -209,17 +217,17 @@ class SnapCamera(private val context: Context) {
         if (_state.value.hasFlashUnit) camera?.cameraControl?.enableTorch(on)
     }
 
-    fun takePhoto(file: File, onResult: (Result<File>) -> Unit) {
-        val capture = imageCapture ?: return onResult(Result.failure(IllegalStateException("Kamera nicht bereit")))
-        val metadata = ImageCapture.Metadata().apply {
-            // Match the mirrored selfie preview, like other camera apps do.
-            isReversedHorizontal = _state.value.front
+    /**
+     * Takes the photo straight from the filtered preview: no shutter lag, exactly what is on
+     * screen (incl. filter, crop and selfie mirroring), and no extra camera stream.
+     */
+    suspend fun takePhoto(previewView: PreviewView, file: File): Result<File> = runCatching {
+        val bitmap: Bitmap = previewView.bitmap ?: error("Kein Vorschaubild verfügbar")
+        withContext(Dispatchers.IO) {
+            file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            bitmap.recycle()
         }
-        val options = ImageCapture.OutputFileOptions.Builder(file).setMetadata(metadata).build()
-        capture.takePicture(options, mainExecutor, object : ImageCapture.OnImageSavedCallback {
-            override fun onImageSaved(output: ImageCapture.OutputFileResults) = onResult(Result.success(file))
-            override fun onError(exception: ImageCaptureException) = onResult(Result.failure(exception))
-        })
+        file
     }
 
     fun hasAudioPermission(): Boolean =
@@ -243,13 +251,13 @@ class SnapCamera(private val context: Context) {
         processor.release()
     }
 
-    private data class Attempt(val effects: Boolean, val fps60: Boolean)
+    private data class Attempt(val effects: Boolean, val fps: Range<Int>?)
 
-    private class UseCases(val preview: Preview, val image: ImageCapture, val video: VideoCapture<Recorder>) {
-        val all: List<UseCase> get() = listOf(preview, image, video)
+    private class UseCases(val preview: Preview, val video: VideoCapture<Recorder>) {
+        val all: List<UseCase> get() = listOf(preview, video)
     }
 
-    private fun createUseCases(previewView: PreviewView, fps60: Boolean): UseCases {
+    private fun createUseCases(previewView: PreviewView, fps: Int): UseCases {
         val resolution = ResolutionSelector.Builder()
             .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
             .build()
@@ -257,17 +265,12 @@ class SnapCamera(private val context: Context) {
             .setResolutionSelector(resolution)
             .build()
             .also { it.surfaceProvider = previewView.surfaceProvider }
-        val image = ImageCapture.Builder()
-            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-            .setJpegQuality(92)
-            .setResolutionSelector(resolution)
-            .build()
         val recorder = Recorder.Builder()
             .setQualitySelector(
                 QualitySelector.from(Quality.FHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD)),
             )
             .setAspectRatio(AspectRatio.RATIO_16_9)
-            .setTargetVideoEncodingBitRate(if (fps60) 16_000_000 else 10_000_000)
+            .setTargetVideoEncodingBitRate(if (fps >= 60) 16_000_000 else 10_000_000)
             // Good audio was one of the main goals: AAC, 192 kbit/s, stereo if the phone has it.
             // CameraX uses the CAMCORDER mic source by default (not the "phone call" profile).
             .setTargetAudioEncodingBitRate(192_000)
@@ -276,12 +279,18 @@ class SnapCamera(private val context: Context) {
         val video = VideoCapture.Builder(recorder)
             .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
             .build()
-        return UseCases(preview, image, video)
+        return UseCases(preview, video)
     }
 
     companion object {
         private const val TAG = "SnapCamera"
         const val MAX_VIDEO_MS = 60_000L
         private val FPS_60 = Range(60, 60)
+        private val FPS_30 = Range(30, 30)
+
+        private fun Set<Range<Int>>.describe(): String =
+            sortedWith(compareBy({ it.upper }, { it.lower }))
+                .joinToString(" ") { if (it.lower == it.upper) "${it.upper}" else "${it.lower}-${it.upper}" }
+                .ifEmpty { "–" }
     }
 }

@@ -87,7 +87,7 @@ fun SnapcrackApp(camera: SnapCamera, prefs: Prefs, crashReport: String?) {
                     onClose = { current.file.delete(); capture = null },
                 )
             }
-            else -> CameraScreen(camera = camera, prefs = prefs, onCaptured = { capture = it })
+            else -> CameraScreen(camera = camera, prefs = prefs, onCaptured = { capture = it }, unreadCount = 0, pendingFriendRequests = 0, onOpenChats = {}, onOpenFriends = {})
         }
     }
 

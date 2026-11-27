@@ -35,9 +35,11 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -85,7 +87,15 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
-fun CameraScreen(camera: SnapCamera, prefs: Prefs, onCaptured: (Capture) -> Unit) {
+fun CameraScreen(
+    camera: SnapCamera,
+    prefs: Prefs,
+    onCaptured: (Capture) -> Unit,
+    unreadCount: Int,
+    pendingFriendRequests: Int,
+    onOpenChats: () -> Unit,
+    onOpenFriends: () -> Unit,
+) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -111,6 +121,8 @@ fun CameraScreen(camera: SnapCamera, prefs: Prefs, onCaptured: (Capture) -> Unit
     var screenFlash by remember { mutableStateOf(false) }
     var focus by remember { mutableStateOf<Pair<Offset, Long>?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
+    var zoomUiNonce by remember { mutableIntStateOf(0) }
+    var zoomUiVisible by remember { mutableStateOf(false) }
 
     // (Re)bind whenever the camera or the target frame rate changes.
     LaunchedEffect(state.front, state.targetFps) {
@@ -130,6 +142,13 @@ fun CameraScreen(camera: SnapCamera, prefs: Prefs, onCaptured: (Capture) -> Unit
         if (message != null) {
             delay(3500)
             message = null
+        }
+    }
+    LaunchedEffect(zoomUiNonce) {
+        if (zoomUiNonce > 0) {
+            zoomUiVisible = true
+            delay(3000)
+            zoomUiVisible = false
         }
     }
     LaunchedEffect(focus) {
@@ -175,17 +194,16 @@ fun CameraScreen(camera: SnapCamera, prefs: Prefs, onCaptured: (Capture) -> Unit
                 camera.setTorch(true)
                 delay(450)
             }
-            camera.takePhoto(file) { result ->
-                if (useTorch) camera.setTorch(false)
-                if (useScreenFlash) {
-                    screenFlash = false
-                    activity?.setScreenBrightness(null)
-                }
-                photoBusy = false
-                result
-                    .onSuccess { onCaptured(Capture.Photo(it)) }
-                    .onFailure { message = "Foto fehlgeschlagen: ${it.message}" }
+            val result = camera.takePhoto(previewView, file)
+            if (useTorch) camera.setTorch(false)
+            if (useScreenFlash) {
+                screenFlash = false
+                activity?.setScreenBrightness(null)
             }
+            photoBusy = false
+            result
+                .onSuccess { onCaptured(Capture.Photo(it)) }
+                .onFailure { message = "Foto fehlgeschlagen: ${it.message}" }
         }
     }
 
@@ -229,13 +247,17 @@ fun CameraScreen(camera: SnapCamera, prefs: Prefs, onCaptured: (Capture) -> Unit
 
         CameraGestureLayer(
             onTap = { offset ->
+                zoomUiNonce++
                 focus = offset to System.nanoTime()
                 camera.focus(previewView.meteringPointFactory.createPoint(offset.x, offset.y))
             },
             onDoubleTap = { flip() },
             onSwipe = { dx -> changeFilter(if (dx < 0) 1 else -1) },
             zoomRatio = { state.zoomRatio },
-            onZoom = { camera.setZoomRatio(it) },
+            onZoom = {
+                zoomUiNonce++
+                camera.setZoomRatio(it)
+            },
         )
 
         focus?.let { (offset, key) -> FocusRing(offset, key) }
@@ -282,8 +304,10 @@ fun CameraScreen(camera: SnapCamera, prefs: Prefs, onCaptured: (Capture) -> Unit
                 lines = buildList {
                     add("Vorschau: %.1f fps (Ziel %d)".format(Locale.GERMANY, stats.fps, state.targetFps))
                     add("Modus: ${state.boundMode.ifEmpty { "–" }}")
+                    add("fps Kamera: ${state.deviceFpsRanges.ifEmpty { "–" }}")
+                    add("fps Session: ${state.sessionFpsRanges.ifEmpty { "–" }}")
                     add("Stream: ${stats.inputSize.str()} → ${stats.outputSizes.joinToString { it.str() }.ifEmpty { "–" }}")
-                    add("Video: ${state.videoSize.str()} · Foto: ${state.photoSize.str()}")
+                    add("Video: ${state.videoSize.str()}")
                     add("Zoom: %.1f×".format(Locale.GERMANY, state.zoomRatio))
                     val filter = Filters.all[filterIndex]
                     add("Filter: ${filter.displayName}" + if (filter.id in stats.brokenFilters) " (Shader-Fehler!)" else "")
@@ -305,8 +329,26 @@ fun CameraScreen(camera: SnapCamera, prefs: Prefs, onCaptured: (Capture) -> Unit
                 .padding(bottom = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            AnimatedVisibility(zoomUiVisible && state.bound, enter = fadeIn(), exit = fadeOut()) {
+                ZoomPresets(
+                    zoom = state.zoomRatio,
+                    minZoom = state.minZoom,
+                    maxZoom = state.maxZoom,
+                    onSelect = {
+                        zoomUiNonce++
+                        camera.setZoomRatio(it)
+                    },
+                    modifier = Modifier.padding(bottom = 14.dp),
+                )
+            }
             FilterDots(count = Filters.all.size, selected = filterIndex)
             Spacer(Modifier.height(18.dp))
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 28.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BadgeIcon(Icons.AutoMirrored.Filled.Chat, "Chats", badge = unreadCount, enabled = !isRecording, onClick = onOpenChats)
             ShutterButton(
                 recording = isRecording,
                 progress = recordProgress,
@@ -315,9 +357,14 @@ fun CameraScreen(camera: SnapCamera, prefs: Prefs, onCaptured: (Capture) -> Unit
                 onHoldStart = { startVideo() },
                 onHoldEnd = { recording?.stop() },
                 onHoldDrag = { fraction ->
-                    if (isRecording) camera.setLinearZoom(holdStartZoom + fraction * (1f - holdStartZoom))
+                    if (isRecording) {
+                        zoomUiNonce++
+                        camera.setLinearZoom(holdStartZoom + fraction * (1f - holdStartZoom))
+                    }
                 },
             )
+                BadgeIcon(Icons.Filled.People, "Freunde", badge = pendingFriendRequests, enabled = !isRecording, onClick = onOpenFriends)
+            }
             Spacer(Modifier.height(10.dp))
             Text(
                 if (isRecording) "Loslassen zum Beenden · nach oben wischen zum Zoomen"
@@ -505,6 +552,70 @@ private fun Chip(text: String, enabled: Boolean, onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Text(text, color = Color.White.copy(alpha = if (enabled) 1f else 0.4f), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** 0,5× / 1× / 2× shortcuts. The active one shows the exact current zoom. */
+@Composable
+private fun ZoomPresets(zoom: Float, minZoom: Float, maxZoom: Float, onSelect: (Float) -> Unit, modifier: Modifier = Modifier) {
+    val presets = buildList {
+        if (minZoom < 0.95f) add(minZoom)
+        add(1f)
+        if (maxZoom >= 2f) add(2f)
+        if (maxZoom >= 5f) add(5f)
+    }
+    val active = presets.indexOfLast { zoom >= it - 0.02f }.coerceAtLeast(0)
+    Row(
+        modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color.Black.copy(alpha = 0.35f))
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        presets.forEachIndexed { i, preset ->
+            val selected = i == active
+            Box(
+                Modifier
+                    .size(if (selected) 40.dp else 34.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = if (selected) 0.6f else 0.3f))
+                    .clickable { onSelect(preset) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    formatZoom(if (selected) zoom else preset),
+                    color = if (selected) Color(0xFFFFD54F) else Color.White,
+                    fontSize = if (selected) 12.sp else 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+internal fun formatZoom(value: Float): String {
+    val rounded = (value * 10).roundToInt() / 10f
+    val text = if (rounded % 1f == 0f) rounded.toInt().toString() else String.format(Locale.GERMANY, "%.1f", rounded)
+    return text + "×"
+}
+
+@Composable
+private fun BadgeIcon(icon: ImageVector, description: String, badge: Int, enabled: Boolean, onClick: () -> Unit) {
+    Box {
+        RoundIcon(icon, description = description, enabled = enabled, onClick = onClick)
+        if (badge > 0) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 4.dp, y = (-4).dp)
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFFF3B47)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(if (badge > 9) "9+" else badge.toString(), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            }
+        }
     }
 }
 
