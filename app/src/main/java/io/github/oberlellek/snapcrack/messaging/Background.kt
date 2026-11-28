@@ -28,7 +28,12 @@ import java.util.concurrent.TimeUnit
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val messenger = SnapcrackApp.messenger(applicationContext)
-        return if (messenger.sync().isSuccess) Result.success() else Result.retry()
+        val result = messenger.sync()
+        Push.recordBackgroundSync(
+            applicationContext,
+            result.fold({ "$it neu" }, { "Fehler: ${messenger.describe(it)}" }),
+        )
+        return if (result.isSuccess) Result.success() else Result.retry()
     }
 
     // Only used on Android 10/11, where expedited work runs as a foreground service.
@@ -74,6 +79,7 @@ class SnapcrackPushService : PushService() {
     }
 
     override fun onMessage(message: PushMessage, instance: String) {
+        Push.recordWakeUp(this)
         SyncWorker.runNow(this)
     }
 
@@ -103,6 +109,18 @@ object Push {
     fun setStatus(context: Context, status: String) = prefs(context).edit { putString("status", status) }
 
     fun endpoint(context: Context): String = prefs(context).getString("endpoint", "") ?: ""
+
+    // Diagnostics shown in the settings: did a wake-up arrive, and what did the sync do?
+    fun recordWakeUp(context: Context) = prefs(context).edit { putLong("last_wakeup", System.currentTimeMillis()) }
+
+    fun recordBackgroundSync(context: Context, outcome: String) = prefs(context).edit {
+        putLong("last_bg_sync", System.currentTimeMillis())
+        putString("last_bg_sync_outcome", outcome)
+    }
+
+    fun lastWakeUp(context: Context): Long = prefs(context).getLong("last_wakeup", 0)
+    fun lastBackgroundSync(context: Context): Pair<Long, String> =
+        prefs(context).getLong("last_bg_sync", 0) to (prefs(context).getString("last_bg_sync_outcome", "") ?: "")
 
     fun setEndpoint(context: Context, endpoint: String) = prefs(context).edit { putString("endpoint", endpoint) }
 

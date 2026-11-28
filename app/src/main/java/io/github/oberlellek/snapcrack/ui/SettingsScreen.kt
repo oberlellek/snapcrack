@@ -80,6 +80,13 @@ fun SettingsScreen(messenger: Messenger, onBack: () -> Unit, onAccountDeleted: (
                     else -> "aus"
                 },
             )
+            val lastWakeUp = remember(refresh) { Push.lastWakeUp(context) }
+            val (lastSync, lastSyncOutcome) = remember(refresh) { Push.lastBackgroundSync(context) }
+            Info("Letzter Weckruf", if (lastWakeUp > 0) timeAgo(lastWakeUp) else "noch keiner")
+            Info(
+                "Letzter Abruf im Hintergrund",
+                if (lastSync > 0) "${timeAgo(lastSync)} · $lastSyncOutcome" else "noch keiner",
+            )
             if (distributors.isEmpty()) {
                 Text(
                     "Installiere ntfy (F-Droid oder Play Store), damit neue Snaps sofort ankommen. Ohne Push-App " +

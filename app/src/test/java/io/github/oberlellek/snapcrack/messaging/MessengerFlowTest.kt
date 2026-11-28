@@ -156,6 +156,14 @@ class MessengerFlowTest {
         anna.refreshFriends().getOrThrow()
         assertTrue(anna.db.items(benId).isEmpty())
 
+        // A push wakes a closed app: a brand-new Messenger (account still loading from storage)
+        // must still fetch what is waiting, instead of seeing "no account" and doing nothing.
+        anna.sendText(benId, "Wach auf")
+        until("wake-up text sent") { anna.db.lastItem(benId)?.status == Item.STATUS_SENT }
+        val coldBen = Messenger(context, "ben", PlainBox)
+        assertEquals(1, coldBen.sync().getOrThrow())
+        assertEquals("Wach auf", coldBen.db.items(annaId).last { it.kind == Item.KIND_TEXT }.text)
+
         anna.deleteAccount().getOrThrow()
         ben.deleteAccount().getOrThrow()
         assertNull(anna.account.value)

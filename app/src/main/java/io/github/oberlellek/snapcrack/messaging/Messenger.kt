@@ -18,6 +18,7 @@ import io.github.oberlellek.snapcrack.net.Payload
 import io.github.oberlellek.snapcrack.net.ReceiptPayload
 import io.github.oberlellek.snapcrack.net.SnapPayload
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -73,10 +74,20 @@ class Messenger(
     private val outboxDir get() = File(context.filesDir, "outbox$profile").apply { mkdirs() }
     private val tempDir get() = File(context.cacheDir, "transfer$profile").apply { mkdirs() }
 
+    /**
+     * The account is loaded in the background (Keystore and key parsing are slow). Anything that
+     * may run right after a cold start - e.g. the sync after a push woke the app - waits for it.
+     */
+    private val accountLoaded = CompletableDeferred<Unit>()
+
     init {
         scope.launch {
-            // Do not overwrite an account that was registered while this was loading.
-            _account.compareAndSet(null, accounts.load())
+            try {
+                // Do not overwrite an account that was registered while this was loading.
+                _account.compareAndSet(null, accounts.load())
+            } finally {
+                accountLoaded.complete(Unit)
+            }
             if (_account.value != null) uploadPushEndpoint()
             if (inForeground) startLive()
         }
@@ -211,6 +222,7 @@ class Messenger(
     }
 
     suspend fun refreshFriends(): Result<Unit> = attempt {
+        accountLoaded.await()
         val account = _account.value ?: return@attempt
         val response = api(account).friends()
         val existing = db.friends(activeOnly = false).associateBy { it.userId }
@@ -477,6 +489,7 @@ class Messenger(
     /** Fetches, verifies and decrypts everything waiting on the server, then confirms receipt. */
     suspend fun sync(): Result<Int> = syncMutex.withLock {
         attempt {
+            accountLoaded.await()
             val account = _account.value ?: return@attempt 0
             expireReplays()
             flushReceipts()
