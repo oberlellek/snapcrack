@@ -7,6 +7,7 @@ import io.github.oberlellek.snapcrack.net.ReceiptPayload
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -61,6 +62,10 @@ class MessengerFlowTest {
         val annaId = anna.account.value!!.userId
         val benId = ben.account.value!!.userId
 
+        // Leaving a screen cancels what it started; that is not an error and must not show a banner.
+        withTimeoutOrNull(1) { anna.refreshFriends() }
+        assertNull(anna.problem.value)
+
         // Friendship
         assertEquals("Anfrage gesendet", anna.requestFriend("ben_$suffix").getOrThrow())
         ben.refreshFriends().getOrThrow()
@@ -72,7 +77,7 @@ class MessengerFlowTest {
         // Anna sends a photo snap with a 5 second timer.
         val photoBytes = Random(3).nextBytes(200_000)
         val photo = File(context.cacheDir, "capture.jpg").apply { writeBytes(photoBytes) }
-        anna.sendSnap(photo, isVideo = false, seconds = 5, recipientIds = listOf(benId))
+        anna.sendSnap(photo, isVideo = false, seconds = 5, loop = false, recipientIds = listOf(benId))
         assertTrue("capture is moved into the outbox", !photo.exists())
         until("snap sent") { anna.db.lastItem(benId)?.status == Item.STATUS_SENT }
 
@@ -80,22 +85,44 @@ class MessengerFlowTest {
         assertEquals(1, ben.sync().getOrThrow())
         val snap = ben.db.newSnaps(annaId).single()
         assertEquals(5, snap.seconds)
-        assertArrayEquals(photoBytes, File(snap.mediaPath!!).readBytes())
+        val snapFile = File(snap.mediaPath!!)
+        assertArrayEquals(photoBytes, snapFile.readBytes())
         assertEquals(0, ben.sync().getOrThrow())
         assertEquals(1, ben.db.unreadCount())
 
         // Ben takes a screenshot, saves it, then finishes watching.
         ben.sendReceipt(annaId, ReceiptPayload.SCREENSHOT, snap.senderMessageId)
         ben.sendReceipt(annaId, ReceiptPayload.SAVED, snap.senderMessageId)
-        ben.markSnapOpened(snap)
-        assertTrue("media is deleted after viewing", !File(snap.mediaPath!!).exists())
+        ben.markSnapViewed(snap)
+        // First view: still there for one replay.
+        assertEquals(Item.STATUS_REPLAYABLE, ben.db.item(snap.id)!!.status)
+        assertTrue("media is kept for one replay", snapFile.exists())
+        // Replay: now it is gone for good.
+        ben.markSnapViewed(snap)
+        assertTrue("media is deleted after the replay", !snapFile.exists())
         assertEquals(Item.STATUS_OPENED, ben.db.item(snap.id)!!.status)
+        ben.markSnapViewed(snap) // a third view does nothing
         until("receipts delivered") { ben.db.pendingReceipts().isEmpty() }
 
         anna.sync().getOrThrow()
         val sent = anna.db.items(benId).single { it.kind == Item.KIND_SNAP }
         assertEquals(Item.STATUS_OPENED, sent.status)
-        assertEquals(setOf(ReceiptPayload.SCREENSHOT, ReceiptPayload.SAVED), sent.flags)
+        assertEquals(setOf(ReceiptPayload.SCREENSHOT, ReceiptPayload.SAVED, ReceiptPayload.REPLAYED), sent.flags)
+
+        // A looping video arrives with its loop flag; unreplayed snaps expire after the window.
+        val video = File(context.cacheDir, "capture.mp4").apply { writeBytes(Random(5).nextBytes(100_000)) }
+        anna.sendSnap(video, isVideo = true, seconds = null, loop = true, recipientIds = listOf(benId))
+        until("video sent") { anna.db.lastItem(benId)?.status == Item.STATUS_SENT }
+        ben.sync().getOrThrow()
+        val videoSnap = ben.db.newSnaps(annaId).single()
+        val videoFile = File(videoSnap.mediaPath!!)
+        assertTrue(videoSnap.isVideo)
+        assertTrue(Messenger.FLAG_LOOP in videoSnap.flags)
+        ben.markSnapViewed(videoSnap)
+        ben.db.setViewed(videoSnap.id, System.currentTimeMillis() - Messenger.REPLAY_WINDOW_MS - 1)
+        ben.expireReplays()
+        assertEquals(Item.STATUS_OPENED, ben.db.item(videoSnap.id)!!.status)
+        assertTrue("expired replay media is deleted", !videoFile.exists())
         val events = anna.db.items(benId).filter { it.kind == Item.KIND_EVENT }.map { it.text }
         assertTrue(events.toString(), events.any { it!!.contains("Screenshot") })
         assertTrue(events.toString(), events.any { it!!.contains("gespeichert") })
@@ -110,12 +137,24 @@ class MessengerFlowTest {
         anna.markChatRead(benId)
         assertEquals(0, anna.db.unreadCount())
 
-        // After unfriending, messages can no longer be sent.
+        // Unfriending deletes the whole chat, on both phones, and nothing more can be sent.
+        assertTrue(anna.db.items(benId).isNotEmpty())
         anna.removeFriend(benId).getOrThrow()
+        assertNull(anna.db.friend(benId))
+        assertTrue(anna.db.items(benId).isEmpty())
         ben.refreshFriends().getOrThrow()
-        assertNull(ben.db.friends().firstOrNull { it.userId == annaId })
+        assertNull(ben.db.friend(annaId))
+        assertTrue(ben.db.items(annaId).isEmpty())
+        assertTrue("media of the deleted chat is gone", !videoFile.exists())
         ben.sendText(annaId, "Hallo?")
         until("text fails") { ben.db.lastItem(annaId)?.status == Item.STATUS_FAILED }
+
+        // Becoming friends again starts with an empty chat.
+        anna.requestFriend("ben_$suffix").getOrThrow()
+        ben.refreshFriends().getOrThrow()
+        ben.acceptRequest(ben.requests.value!!.incoming.single().id).getOrThrow()
+        anna.refreshFriends().getOrThrow()
+        assertTrue(anna.db.items(benId).isEmpty())
 
         anna.deleteAccount().getOrThrow()
         ben.deleteAccount().getOrThrow()

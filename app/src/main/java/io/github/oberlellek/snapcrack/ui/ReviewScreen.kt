@@ -73,13 +73,14 @@ import java.io.File
 import java.util.Locale
 
 @Composable
-fun ReviewScreen(capture: Capture, onClose: () -> Unit, onSend: (seconds: Int?) -> Unit) {
+fun ReviewScreen(capture: Capture, onClose: () -> Unit, onSend: (seconds: Int?, loop: Boolean) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var saved by remember(capture) { mutableStateOf(false) }
     var saving by remember(capture) { mutableStateOf(false) }
     var message by remember(capture) { mutableStateOf<String?>(null) }
     var seconds by remember(capture) { mutableStateOf<Int?>(10) }
+    var loop by remember(capture) { mutableStateOf(false) }
 
     val info by produceState<String?>(null, capture) {
         value = withContext(Dispatchers.IO) {
@@ -120,6 +121,19 @@ fun ReviewScreen(capture: Capture, onClose: () -> Unit, onSend: (seconds: Int?) 
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     Text("⏱ " + (seconds?.let { "$it s" } ?: "∞"), color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            if (capture is Capture.Video) {
+                Spacer(Modifier.height(10.dp))
+                // Play once (then it closes) or loop until the recipient taps.
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.Black.copy(alpha = if (loop) 0.7f else 0.45f))
+                        .clickable { loop = !loop }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text(if (loop) "🔁 Schleife" else "▶ 1× abspielen", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
             }
             info?.let {
@@ -173,7 +187,9 @@ fun ReviewScreen(capture: Capture, onClose: () -> Unit, onSend: (seconds: Int?) 
                         .onFailure { message = "Speichern fehlgeschlagen: ${it.message}" }
                 }
             }
-            SendButton(onClick = { onSend(if (capture is Capture.Photo) seconds else null) })
+            SendButton(onClick = {
+                if (capture is Capture.Photo) onSend(seconds, false) else onSend(null, loop)
+            })
         }
     }
 }

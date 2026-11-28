@@ -58,10 +58,11 @@ import io.github.oberlellek.snapcrack.messaging.Push
 sealed interface Screen {
     data object Camera : Screen
     data class Review(val capture: Capture) : Screen
-    data class SendTo(val capture: Capture, val seconds: Int?) : Screen
+    data class SendTo(val capture: Capture, val seconds: Int?, val loop: Boolean) : Screen
     data object Chats : Screen
     data class Chat(val peerId: String) : Screen
-    data class Viewer(val peerId: String) : Screen
+    /** New snaps of [peerId], or only [replayId] if set (one-time replay). */
+    data class Viewer(val peerId: String, val replayId: String? = null) : Screen
     data object Friends : Screen
     data object Settings : Screen
     data class Onboarding(val next: Screen) : Screen
@@ -145,23 +146,21 @@ fun SnapcrackApp(
                     camera = camera,
                     prefs = prefs,
                     onCaptured = { go(Screen.Review(it)) },
-                    unreadCount = unread ?: 0,
-                    pendingFriendRequests = requests?.incoming?.size ?: 0,
+                    unreadCount = (unread ?: 0) + (requests?.incoming?.size ?: 0),
                     onOpenChats = { go(Screen.Chats) },
-                    onOpenFriends = { go(Screen.Friends) },
                 )
             }
             is Screen.Review -> ReviewScreen(
                 capture = top.capture,
                 onClose = { back() },
-                onSend = { seconds -> go(Screen.SendTo(top.capture, seconds)) },
+                onSend = { seconds, loop -> go(Screen.SendTo(top.capture, seconds, loop)) },
             )
             is Screen.SendTo -> SendToScreen(
                 messenger = messenger,
                 onBack = { stack.removeAt(stack.lastIndex) },
                 onOpenFriends = { go(Screen.Friends) },
                 onSend = { recipients ->
-                    messenger.sendSnap(top.capture.file, top.capture is Capture.Video, top.seconds, recipients)
+                    messenger.sendSnap(top.capture.file, top.capture is Capture.Video, top.seconds, top.loop, recipients)
                     reset(Screen.Chats)
                 },
             )
@@ -178,13 +177,10 @@ fun SnapcrackApp(
                 peerId = top.peerId,
                 onBack = { back() },
                 onOpenSnaps = { go(Screen.Viewer(top.peerId)) },
+                onReplay = { go(Screen.Viewer(top.peerId, replayId = it)) },
             )
-            is Screen.Viewer -> SnapViewer(messenger = messenger, peerId = top.peerId, onClose = { back() })
-            Screen.Friends -> FriendsScreen(
-                messenger = messenger,
-                onBack = { back() },
-                onOpenChat = { go(Screen.Chat(it)) },
-            )
+            is Screen.Viewer -> SnapViewer(messenger = messenger, peerId = top.peerId, replayId = top.replayId, onClose = { back() })
+            Screen.Friends -> FriendsScreen(messenger = messenger, onBack = { back() })
             Screen.Settings -> SettingsScreen(
                 messenger = messenger,
                 onBack = { back() },

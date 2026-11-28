@@ -14,8 +14,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.PersonRemove
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -48,7 +50,7 @@ import io.github.oberlellek.snapcrack.net.FriendRequestJson
 import kotlinx.coroutines.launch
 
 @Composable
-fun FriendsScreen(messenger: Messenger, onBack: () -> Unit, onOpenChat: (String) -> Unit) {
+fun FriendsScreen(messenger: Messenger, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val account by messenger.account.collectAsStateWithLifecycle()
     val requests by messenger.requests.collectAsStateWithLifecycle()
@@ -57,20 +59,21 @@ fun FriendsScreen(messenger: Messenger, onBack: () -> Unit, onOpenChat: (String)
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf<Friend?>(null) }
+    var removing by remember { mutableStateOf<Friend?>(null) }
 
-    LaunchedEffect(Unit) { messenger.refreshFriends() }
+    LaunchedEffect(Unit) { messenger.refreshFriendsNow() }
 
     fun act(block: suspend () -> Result<*>) {
         scope.launch {
             busy = true
             val result = block()
             busy = false
-            result.exceptionOrNull()?.let { message = it.message ?: "Fehler" }
+            result.exceptionOrNull()?.let { message = messenger.describe(it) }
         }
     }
 
     Column(Modifier.fillMaxSize().background(Color.Black).imePadding()) {
-        ScreenHeader("Freunde", onBack = onBack)
+        ScreenHeader("Freunde verwalten", onBack = onBack)
         LazyColumn(Modifier.fillMaxSize()) {
             item {
                 Text(
@@ -96,7 +99,7 @@ fun FriendsScreen(messenger: Messenger, onBack: () -> Unit, onOpenChat: (String)
                                 busy = true
                                 messenger.requestFriend(username)
                                     .onSuccess { message = it; username = "" }
-                                    .onFailure { message = it.message ?: "Fehler" }
+                                    .onFailure { message = messenger.describe(it) }
                                 busy = false
                             }
                         },
@@ -143,11 +146,17 @@ fun FriendsScreen(messenger: Messenger, onBack: () -> Unit, onOpenChat: (String)
                     Avatar(friend.username, friend.userId, 40.dp)
                     HSpace(12.dp)
                     Text(friend.username, color = Color.White, fontSize = 16.sp, modifier = Modifier.weight(1f))
-                    when {
-                        friend.keyChanged -> Icon(Icons.Filled.Warning, contentDescription = "Schlüssel geändert", tint = Color(0xFFFFB74D))
-                        friend.verified -> Icon(Icons.Filled.Verified, contentDescription = "Verifiziert", tint = Color(0xFF3CC7A4))
+                    // Shield: safety number. Green = compared, orange = changed, white = not yet compared.
+                    IconButton(onClick = { details = friend }) {
+                        when {
+                            friend.keyChanged -> Icon(Icons.Filled.Warning, contentDescription = "Sicherheitsnummer geändert", tint = Color(0xFFFFB74D))
+                            friend.verified -> Icon(Icons.Filled.VerifiedUser, contentDescription = "Sicherheitsnummer verglichen", tint = Color(0xFF3CC7A4))
+                            else -> Icon(Icons.Outlined.Shield, contentDescription = "Sicherheitsnummer vergleichen", tint = Color.White)
+                        }
                     }
-                    TextButton(onClick = { onOpenChat(friend.userId) }) { Text("Chat") }
+                    IconButton(onClick = { removing = friend }) {
+                        Icon(Icons.Filled.PersonRemove, contentDescription = "Freund entfernen", tint = Color(0xFFFF6B6B))
+                    }
                 }
             }
             item { VSpace(32.dp) }
@@ -156,6 +165,9 @@ fun FriendsScreen(messenger: Messenger, onBack: () -> Unit, onOpenChat: (String)
 
     details?.let { friend ->
         FriendDetailsDialog(messenger, friend, onDismiss = { details = null })
+    }
+    removing?.let { friend ->
+        RemoveFriendDialog(messenger, friend, onDone = { removing = null })
     }
 }
 
@@ -174,9 +186,11 @@ private fun RequestRow(request: FriendRequestJson, actions: @Composable () -> Un
 
 /** Safety number, verification and removing a friend. */
 @Composable
-fun FriendDetailsDialog(messenger: Messenger, friend: Friend, onDismiss: () -> Unit) {
-    val scope = rememberCoroutineScope()
+fun FriendDetailsDialog(messenger: Messenger, initial: Friend, onDismiss: () -> Unit) {
     val account by messenger.account.collectAsStateWithLifecycle()
+    // Re-read from the database so the checkbox reflects changes immediately.
+    val live by rememberQuery(messenger, initial.userId) { messenger.db.friend(initial.userId) }
+    val friend = live ?: initial
     var confirmRemove by remember { mutableStateOf(false) }
     val number = account?.let {
         Crypto.safetyNumber(it.identity.fingerprint, Crypto.fingerprint(friend.boxKey, friend.signKey))
@@ -213,18 +227,32 @@ fun FriendDetailsDialog(messenger: Messenger, friend: Friend, onDismiss: () -> U
     )
 
     if (confirmRemove) {
-        AlertDialog(
-            onDismissRequest = { confirmRemove = false },
-            title = { Text("${friend.username} entfernen?") },
-            text = { Text("Ihr könnt euch danach keine Snaps mehr schicken. Euer Chatverlauf auf diesem Handy bleibt.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    scope.launch { messenger.removeFriend(friend.userId) }
-                    confirmRemove = false
-                    onDismiss()
-                }) { Text("Entfernen") }
-            },
-            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Abbrechen") } },
-        )
+        RemoveFriendDialog(messenger, friend, onDone = {
+            confirmRemove = false
+            onDismiss()
+        })
     }
+}
+
+@Composable
+private fun RemoveFriendDialog(messenger: Messenger, friend: Friend, onDone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = onDone,
+        title = { Text("${friend.username} entfernen?") },
+        text = {
+            Text(
+                "Euer kompletter Chat wird gelöscht: alle Nachrichten und noch nicht angesehenen Snaps, auf diesem " +
+                    "Handy und auch bei ${friend.username}. Das lässt sich nicht rückgängig machen. Wenn ihr euch " +
+                    "wieder befreundet, beginnt der Chat von vorn.",
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                scope.launch { messenger.removeFriend(friend.userId) }
+                onDone()
+            }) { Text("Entfernen und Chat löschen", color = Color(0xFFFF6B6B)) }
+        },
+        dismissButton = { TextButton(onClick = onDone) { Text("Abbrechen") } },
+    )
 }

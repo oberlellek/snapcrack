@@ -48,8 +48,11 @@ import io.github.oberlellek.snapcrack.messaging.Messenger
 import io.github.oberlellek.snapcrack.net.ReceiptPayload
 
 @Composable
-fun ChatScreen(messenger: Messenger, peerId: String, onBack: () -> Unit, onOpenSnaps: () -> Unit) {
-    val friend by rememberQuery(messenger, peerId) { messenger.db.friend(peerId) }
+fun ChatScreen(messenger: Messenger, peerId: String, onBack: () -> Unit, onOpenSnaps: () -> Unit, onReplay: (String) -> Unit) {
+    // Empty list = this person is no longer a friend (chat was deleted); null = still loading.
+    val friendResult by rememberQuery(messenger, peerId) { listOfNotNull(messenger.db.friend(peerId)) }
+    val friend = friendResult?.firstOrNull()
+    LaunchedEffect(friendResult) { if (friendResult?.isEmpty() == true) onBack() }
     val items by rememberQuery(messenger, peerId) { messenger.db.items(peerId) }
     val version by messenger.version.collectAsStateWithLifecycle()
     val problem by messenger.problem.collectAsStateWithLifecycle()
@@ -75,9 +78,6 @@ fun ChatScreen(messenger: Messenger, peerId: String, onBack: () -> Unit, onOpenS
         if (f?.keyChanged == true) {
             Banner("Die Sicherheitsnummer von ${f.username} hat sich geändert.", actionLabel = "Prüfen", onAction = { showDetails = true })
         }
-        if (f != null && !f.active) {
-            Banner("Ihr seid nicht mehr befreundet. Nachrichten können nicht mehr gesendet werden.")
-        }
         problem?.let { Banner(it, onDismiss = { messenger.clearProblem() }) }
 
         LazyColumn(
@@ -87,7 +87,7 @@ fun ChatScreen(messenger: Messenger, peerId: String, onBack: () -> Unit, onOpenS
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             items(items.orEmpty().asReversed(), key = { it.id }) { item ->
-                ChatLine(item, f?.username.orEmpty(), onOpenSnaps = onOpenSnaps, onRetry = { messenger.retry(item) })
+                ChatLine(item, f?.username.orEmpty(), onOpenSnaps = onOpenSnaps, onReplay = { onReplay(item.id) }, onRetry = { messenger.retry(item) })
             }
         }
 
@@ -122,7 +122,7 @@ fun ChatScreen(messenger: Messenger, peerId: String, onBack: () -> Unit, onOpenS
 }
 
 @Composable
-private fun ChatLine(item: Item, peerName: String, onOpenSnaps: () -> Unit, onRetry: () -> Unit) {
+private fun ChatLine(item: Item, peerName: String, onOpenSnaps: () -> Unit, onReplay: () -> Unit, onRetry: () -> Unit) {
     when (item.kind) {
         Item.KIND_EVENT -> Text(
             item.text.orEmpty(),
@@ -140,12 +140,15 @@ private fun ChatLine(item: Item, peerName: String, onOpenSnaps: () -> Unit, onRe
                     else -> "gesendet"
                 }
                 val extra = buildList {
+                    if (ReceiptPayload.REPLAYED in item.flags) add("nochmal angesehen")
                     if (ReceiptPayload.SCREENSHOT in item.flags) add("Screenshot!")
                     if (ReceiptPayload.SAVED in item.flags) add("gespeichert")
                 }.joinToString(", ").let { if (it.isEmpty()) "" else " · $it" }
                 "${if (item.isVideo) "🎥" else "📷"} Du hast einen Snap geschickt · $state$extra" to (item.status == Item.STATUS_FAILED)
             } else if (item.status == Item.STATUS_NEW) {
                 "${if (item.isVideo) "🎥" else "📷"} Neuer Snap von $peerName – tippen zum Ansehen" to true
+            } else if (item.status == Item.STATUS_REPLAYABLE) {
+                "${if (item.isVideo) "🎥" else "📷"} Snap von $peerName angesehen · ↻ tippen zum Wiederholen (einmal)" to true
             } else {
                 "${if (item.isVideo) "🎥" else "📷"} Snap von $peerName angesehen" to false
             }
@@ -154,7 +157,13 @@ private fun ChatLine(item: Item, peerName: String, onOpenSnaps: () -> Unit, onRe
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(if (!item.outgoing && item.status == Item.STATUS_NEW) Color(0x33FF4D6D) else Color(0xFF1C1C22))
-                    .clickable(enabled = clickable) { if (item.outgoing) onRetry() else onOpenSnaps() }
+                    .clickable(enabled = clickable) {
+                        when {
+                            item.outgoing -> onRetry()
+                            item.status == Item.STATUS_REPLAYABLE -> onReplay()
+                            else -> onOpenSnaps()
+                        }
+                    }
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
                 Text(text, color = Color.White, fontSize = 14.sp)

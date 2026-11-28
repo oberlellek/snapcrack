@@ -37,7 +37,6 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
-import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -89,10 +88,9 @@ fun CameraScreen(
     camera: SnapCamera,
     prefs: Prefs,
     onCaptured: (Capture) -> Unit,
+    /** New snaps, unread messages and open friend requests. */
     unreadCount: Int,
-    pendingFriendRequests: Int,
     onOpenChats: () -> Unit,
-    onOpenFriends: () -> Unit,
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
@@ -288,12 +286,9 @@ fun CameraScreen(
                     camera.setTargetFps(next)
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                RoundIcon(Icons.Outlined.Info, description = "Diagnose", highlighted = showDebug) {
-                    showDebug = !showDebug
-                    prefs.showDebug = showDebug
-                }
-                RoundIcon(Icons.Filled.Cameraswitch, description = "Kamera wechseln", enabled = !isRecording) { flip() }
+            RoundIcon(Icons.Outlined.Info, description = "Diagnose", highlighted = showDebug) {
+                showDebug = !showDebug
+                prefs.showDebug = showDebug
             }
         }
 
@@ -361,7 +356,7 @@ fun CameraScreen(
                     }
                 },
             )
-                BadgeIcon(Icons.Filled.People, "Freunde", badge = pendingFriendRequests, enabled = !isRecording, onClick = onOpenFriends)
+                RoundIcon(Icons.Filled.Cameraswitch, description = "Kamera wechseln", enabled = !isRecording) { flip() }
             }
             Spacer(Modifier.height(10.dp))
             Text(

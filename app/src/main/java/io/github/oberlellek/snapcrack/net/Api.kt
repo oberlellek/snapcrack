@@ -262,6 +262,8 @@ data class SnapPayload(
     @Serializable(with = Base64Bytes::class) val key: ByteArray,
     /** How long a photo is shown; null = until tapped. */
     val seconds: Int? = null,
+    /** Videos: play in a loop until tapped instead of once. */
+    val loop: Boolean = false,
 )
 
 @Serializable
@@ -270,5 +272,6 @@ data class ReceiptPayload(val kind: String, val ref: String) {
         const val OPENED = "opened"
         const val SCREENSHOT = "screenshot"
         const val SAVED = "saved"
+        const val REPLAYED = "replayed"
     }
 }

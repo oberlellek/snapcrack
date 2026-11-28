@@ -9,9 +9,11 @@ Flüssig, ohne Werbung, ohne Feed, Ende-zu-Ende-verschlüsselt und so viel wie m
 ## Loslegen
 
 1. **Server aufsetzen:** siehe [`deploy/README.md`](deploy/README.md) (Docker Compose + Ansible + nginx).
-2. **App installieren** (siehe unten) und unten links auf das Chat-Symbol tippen.
+2. **App installieren** (siehe unten) und unten links auf das Chat-Symbol tippen. Unter GrapheneOS muss die Berechtigung
+   „Netzwerk“ an sein; fehlt sie, zeigt die App einen Hinweis mit Knopf dorthin.
 3. **Konto erstellen:** Server-Adresse (z. B. `snap.example.org`), Benutzername und den Einladungscode deines Servers eingeben.
-4. **Freunde hinzufügen:** Person-Symbol → Benutzername eingeben. Sobald die andere Seite zustimmt, könnt ihr euch Snaps schicken.
+4. **Freunde hinzufügen:** In „Chats“ oben auf das Person-Symbol → Benutzername eingeben. Anfragen an dich erscheinen direkt oben in „Chats“.
+   Wer einen Freund entfernt, löscht damit den kompletten Chat, auf beiden Handys.
 5. **Push-Benachrichtigungen:** [ntfy](https://ntfy.sh) installieren (F-Droid oder Play Store), dann in Snapcrack unter
    *Einstellungen → Push einrichten*. Ohne ntfy kommen neue Snaps beim Öffnen der App und etwa alle 30 Minuten.
 6. **Sicherheitsnummer vergleichen:** im Chat über ⓘ. Ist sie auf beiden Handys gleich, kann niemand mitlesen, auch nicht der Server.
@@ -35,6 +37,9 @@ Flüssig, ohne Werbung, ohne Feed, Ende-zu-Ende-verschlüsselt und so viel wie m
 | Beim Halten **nach oben wischen** | Zoom während der Aufnahme |
 | Vorschau **links/rechts wischen** | Filter wechseln |
 | Vorschau **tippen** oder zoomen | Fokus und Zoom-Tasten 0,5× / 1× / 2× einblenden |
+| Unten rechts | Kamera wechseln |
+| Vor dem Senden | Foto: Anzeigedauer (3/5/10 s/∞) · Video: einmal abspielen oder 🔁 Schleife |
+| Angesehenen Snap im Chat antippen | einmal wiederholen (bis 24 h danach, dann wird er gelöscht) |
 | **Zwei Finger** | Zoom |
 | **Tippen** in die Vorschau | Fokus/Belichtung auf diesen Punkt |
 | **Doppeltippen** | Kamera wechseln |
@@ -64,8 +69,9 @@ Stürzt die App ab, erscheint beim nächsten Start der Fehlerbericht zum Kopiere
 3. Der Server weckt den Empfänger per ntfy (ohne Inhalt) oder per Live-Verbindung, wenn die App offen ist.
 4. Das Handy des Empfängers holt Umschlag und Datei, prüft die Signatur, entschlüsselt alles und **bestätigt den Empfang**.
    Der Server löscht beides sofort. Was nie abgeholt wird, löscht er nach 7 Tagen.
-5. Nach dem Ansehen löscht die App den Snap auch auf dem Handy, außer er wurde gespeichert. Der Absender erfährt „geöffnet“,
-   „Screenshot“ (Android 14+) oder „gespeichert“, ebenfalls Ende-zu-Ende-verschlüsselt.
+5. Nach dem Ansehen kann man den Snap einmal wiederholen (innerhalb von 24 h); danach löscht die App ihn auch auf dem Handy,
+   außer er wurde gespeichert. Der Absender erfährt „geöffnet“, „nochmal angesehen“, „Screenshot“ (Android 14+) oder
+   „gespeichert“, ebenfalls Ende-zu-Ende-verschlüsselt.
 
 Chats bleiben nur lokal auf den Handys. Private Schlüssel und der Login-Token liegen verschlüsselt mit einem Schlüssel aus dem Android-Keystore.
 

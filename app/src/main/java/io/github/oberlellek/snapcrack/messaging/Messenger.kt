@@ -17,6 +17,7 @@ import io.github.oberlellek.snapcrack.net.OutgoingEnvelope
 import io.github.oberlellek.snapcrack.net.Payload
 import io.github.oberlellek.snapcrack.net.ReceiptPayload
 import io.github.oberlellek.snapcrack.net.SnapPayload
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -87,16 +88,24 @@ class Messenger(
 
     private fun api(account: Account) = ApiClient(account.serverUrl, account.token)
 
+    /** A German, user-facing explanation of what went wrong. */
+    fun describe(e: Throwable): String = explain(e)
+
     private fun explain(e: Throwable): String = when (e) {
         is ApiException -> e.message ?: "Serverfehler"
-        is java.net.UnknownHostException -> "Server nicht erreichbar (keine Verbindung?)"
+        is java.net.UnknownHostException ->
+            "Server nicht gefunden. Prüfe die Adresse und die Internetverbindung. Unter GrapheneOS muss " +
+                "Snapcrack die Berechtigung „Netzwerk“ haben."
+        is java.net.ConnectException, is java.net.SocketTimeoutException ->
+            "Server antwortet nicht. Läuft er, und stimmt die Adresse?"
+        is javax.net.ssl.SSLException -> "Sichere Verbindung fehlgeschlagen (Zertifikat?): ${e.message}"
         is java.io.IOException -> "Verbindungsproblem: ${e.message ?: e.javaClass.simpleName}"
         else -> e.message ?: e.javaClass.simpleName
     }
 
     // --- account ---
 
-    suspend fun register(serverUrl: String, username: String, inviteCode: String): Result<Unit> = runCatching {
+    suspend fun register(serverUrl: String, username: String, inviteCode: String): Result<Unit> = attempt {
         withContext(Dispatchers.IO) {
             val identity = Crypto.newIdentity()
             val reg = ApiClient(serverUrl).register(username.trim().lowercase(), inviteCode.trim(), identity.boxPublicKey, identity.signPublicKey)
@@ -110,8 +119,8 @@ class Messenger(
         if (inForeground) startLive()
     }
 
-    suspend fun deleteAccount(): Result<Unit> = runCatching {
-        val account = _account.value ?: return@runCatching
+    suspend fun deleteAccount(): Result<Unit> = attempt {
+        val account = _account.value ?: return@attempt
         withContext(Dispatchers.IO) {
             runCatching { api(account).deleteAccount() }.onFailure { e ->
                 // 401 means the account is already gone on the server.
@@ -147,6 +156,7 @@ class Messenger(
 
     fun onForeground() {
         inForeground = true
+        scope.launch { expireReplays() }
         startLive()
     }
 
@@ -195,8 +205,13 @@ class Messenger(
 
     // --- friends ---
 
-    suspend fun refreshFriends(): Result<Unit> = runCatching {
-        val account = _account.value ?: return@runCatching
+    /** Refresh started by a screen; keeps running if the screen is closed meanwhile. */
+    fun refreshFriendsNow() {
+        scope.launch { refreshFriends() }
+    }
+
+    suspend fun refreshFriends(): Result<Unit> = attempt {
+        val account = _account.value ?: return@attempt
         val response = api(account).friends()
         val existing = db.friends(activeOnly = false).associateBy { it.userId }
         for (f in response.friends) {
@@ -218,13 +233,14 @@ class Messenger(
                 addEvent(f.userId, "Die Sicherheitsnummer von ${f.username} hat sich geändert. Vergleicht sie neu.")
             }
         }
+        // Friendship ended (by either side): the whole chat goes, on both phones.
         val current = response.friends.map { it.userId }.toSet()
-        existing.values.filter { it.active && it.userId !in current }.forEach { db.setFriendActive(it.userId, false) }
+        existing.values.filter { it.userId !in current }.forEach { purgePeer(it.userId) }
         _requests.value = response
         changed()
     }.onFailure { _problem.value = explain(it) }
 
-    suspend fun requestFriend(username: String): Result<String> = runCatching {
+    suspend fun requestFriend(username: String): Result<String> = attempt {
         val account = _account.value ?: error("Nicht angemeldet")
         val result = api(account).requestFriend(username.trim().lowercase())
         refreshFriends()
@@ -233,9 +249,32 @@ class Messenger(
 
     suspend fun acceptRequest(id: String): Result<Unit> = friendAction { it.acceptRequest(id) }
     suspend fun deleteRequest(id: String): Result<Unit> = friendAction { it.deleteRequest(id) }
-    suspend fun removeFriend(userId: String): Result<Unit> = friendAction { it.removeFriend(userId) }
+    /** Ends the friendship and deletes the complete chat with this person on this phone. */
+    suspend fun removeFriend(userId: String): Result<Unit> = attempt {
+        val account = _account.value ?: error("Nicht angemeldet")
+        try {
+            api(account).removeFriend(userId)
+        } catch (e: ApiException) {
+            if (e.status != 404) throw e // 404: the other side already ended it
+        }
+        purgePeer(userId)
+        changed()
+        refreshFriends()
+    }
 
-    private suspend fun friendAction(action: suspend (ApiClient) -> Unit): Result<Unit> = runCatching {
+    private fun purgePeer(peerId: String) {
+        val items = db.items(peerId)
+        db.deleteItems(peerId)
+        db.deleteReceiptsFor(peerId)
+        db.deleteFriend(peerId)
+        // Media of this chat (unopened snaps, failed sends) unless another chat still needs it.
+        items.mapNotNull { it.mediaPath }.distinct().forEach { path ->
+            if (db.failedItemsUsing(path) == 0) File(path).delete()
+        }
+        Notifier.cancel(context, peerId)
+    }
+
+    private suspend fun friendAction(action: suspend (ApiClient) -> Unit): Result<Unit> = attempt {
         val account = _account.value ?: error("Nicht angemeldet")
         action(api(account))
         refreshFriends()
@@ -252,7 +291,7 @@ class Messenger(
      * Sends a photo or video to several friends. The file is moved into the outbox right away,
      * encrypted once, uploaded once and announced to each recipient with their own envelope.
      */
-    fun sendSnap(source: File, isVideo: Boolean, seconds: Int?, recipientIds: List<String>) {
+    fun sendSnap(source: File, isVideo: Boolean, seconds: Int?, loop: Boolean, recipientIds: List<String>) {
         if (_account.value == null || recipientIds.isEmpty()) return
         val file = File(outboxDir, UUID.randomUUID().toString() + if (isVideo) ".mp4" else ".jpg")
         if (!source.renameTo(file)) {
@@ -267,12 +306,13 @@ class Messenger(
                 Item(
                     id = id, peerId = peer, outgoing = true, kind = Item.KIND_SNAP, mediaType = mediaType,
                     mediaPath = file.path, seconds = seconds, status = Item.STATUS_SENDING, createdAt = now,
+                    flags = if (loop) setOf(FLAG_LOOP) else emptySet(),
                 ),
             )
             db.touch(peer, now)
         }
         changed()
-        scope.launch { deliverSnap(file, mediaType, seconds, itemIds) }
+        scope.launch { deliverSnap(file, mediaType, seconds, loop, itemIds) }
     }
 
     fun retry(item: Item) {
@@ -288,7 +328,7 @@ class Messenger(
                         _problem.value = "Die Datei für diesen Snap gibt es nicht mehr"
                         changed()
                     } else {
-                        deliverSnap(file, item.mediaType ?: "image/jpeg", item.seconds, mapOf(item.peerId to item.id))
+                        deliverSnap(file, item.mediaType ?: "image/jpeg", item.seconds, FLAG_LOOP in item.flags, mapOf(item.peerId to item.id))
                     }
                 }
                 Item.KIND_TEXT -> deliverText(item)
@@ -296,7 +336,7 @@ class Messenger(
         }
     }
 
-    private suspend fun deliverSnap(file: File, mediaType: String, seconds: Int?, itemIds: Map<String, String>) {
+    private suspend fun deliverSnap(file: File, mediaType: String, seconds: Int?, loop: Boolean, itemIds: Map<String, String>) {
         val account = _account.value ?: return
         val encrypted = File(tempDir, "up-" + UUID.randomUUID())
         try {
@@ -307,7 +347,7 @@ class Messenger(
                 val friend = db.friend(peer) ?: return@mapNotNull null
                 val payload = Payload(
                     id = id, sentAt = System.currentTimeMillis(), type = Payload.TYPE_SNAP,
-                    snap = SnapPayload(mediaType = mediaType, key = key, seconds = seconds),
+                    snap = SnapPayload(mediaType = mediaType, key = key, seconds = seconds, loop = loop),
                 )
                 OutgoingEnvelope(peer, Crypto.seal(account.identity, account.userId, peer, friend.boxKey, Payload.encode(payload)))
             }
@@ -316,6 +356,9 @@ class Messenger(
                 db.setStatus(it, Item.STATUS_SENT)
                 db.setMedia(it, null)
             }
+        } catch (e: CancellationException) {
+            itemIds.values.forEach { db.setStatus(it, Item.STATUS_FAILED) }
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Sending snap failed", e)
             itemIds.values.forEach { db.setStatus(it, Item.STATUS_FAILED) }
@@ -372,7 +415,7 @@ class Messenger(
         }
     }
 
-    private suspend fun sendPayload(peerId: String, payload: Payload): Result<Unit> = runCatching {
+    private suspend fun sendPayload(peerId: String, payload: Payload): Result<Unit> = attempt {
         val account = _account.value ?: error("Nicht angemeldet")
         val friend = db.friend(peerId) ?: error("Unbekannter Kontakt")
         val envelope = Crypto.seal(account.identity, account.userId, peerId, friend.boxKey, Payload.encode(payload))
@@ -381,14 +424,38 @@ class Messenger(
 
     // --- viewing ---
 
-    /** A received snap was watched: delete the media, tell the sender. */
-    fun markSnapOpened(item: Item) {
+    /**
+     * A received snap was watched. The first time it stays available for one replay (for
+     * [REPLAY_WINDOW_MS]); after the replay the media is deleted. The sender gets a receipt each time.
+     */
+    fun markSnapViewed(item: Item) {
+        val current = db.item(item.id) ?: return
+        when (current.status) {
+            Item.STATUS_NEW -> {
+                db.setViewed(current.id, System.currentTimeMillis())
+                sendReceipt(current.peerId, ReceiptPayload.OPENED, current.senderMessageId)
+            }
+            Item.STATUS_REPLAYABLE -> {
+                deleteMedia(current)
+                sendReceipt(current.peerId, ReceiptPayload.REPLAYED, current.senderMessageId)
+            }
+            else -> return
+        }
+        Notifier.cancel(context, current.peerId)
+        changed()
+    }
+
+    private fun deleteMedia(item: Item) {
         item.mediaPath?.let { File(it).delete() }
         db.setMedia(item.id, null)
         db.setStatus(item.id, Item.STATUS_OPENED)
-        sendReceipt(item.peerId, ReceiptPayload.OPENED, item.senderMessageId)
-        Notifier.cancel(context, item.peerId)
-        changed()
+    }
+
+    /** Snaps that were not replayed in time are deleted for good. */
+    fun expireReplays() {
+        val expired = db.expiredReplays(System.currentTimeMillis() - REPLAY_WINDOW_MS)
+        expired.forEach { deleteMedia(it) }
+        if (expired.isNotEmpty()) changed()
     }
 
     fun markChatRead(peerId: String) {
@@ -409,12 +476,13 @@ class Messenger(
 
     /** Fetches, verifies and decrypts everything waiting on the server, then confirms receipt. */
     suspend fun sync(): Result<Int> = syncMutex.withLock {
-        runCatching {
-            val account = _account.value ?: return@runCatching 0
+        attempt {
+            val account = _account.value ?: return@attempt 0
+            expireReplays()
             flushReceipts()
             val api = api(account)
             val messages = api.inbox()
-            if (messages.isEmpty()) return@runCatching 0
+            if (messages.isEmpty()) return@attempt 0
             if (messages.any { db.friend(it.senderId) == null }) refreshFriends()
 
             val acks = mutableListOf<String>()
@@ -478,6 +546,7 @@ class Messenger(
                         id = itemId, peerId = friend.userId, outgoing = false, kind = Item.KIND_SNAP,
                         mediaType = snap.mediaType, mediaPath = target.path, seconds = snap.seconds,
                         status = Item.STATUS_NEW, createdAt = createdAt,
+                        flags = if (snap.loop) setOf(FLAG_LOOP) else emptySet(),
                     ),
                 )
                 notifyIfBackground(friend, if (snap.mediaType.startsWith("video/")) "🎥 Neuer Video-Snap" else "📷 Neuer Snap")
@@ -509,6 +578,10 @@ class Messenger(
                         addEvent(friend.userId, "${friend.username} hat einen Screenshot von deinem Snap gemacht.")
                         notifyIfBackground(friend, "hat einen Screenshot von deinem Snap gemacht")
                     }
+                    ReceiptPayload.REPLAYED -> {
+                        db.addFlag(target.id, ReceiptPayload.REPLAYED)
+                        addEvent(friend.userId, "${friend.username} hat deinen Snap nochmal angesehen.")
+                    }
                     ReceiptPayload.SAVED -> {
                         db.addFlag(target.id, ReceiptPayload.SAVED)
                         addEvent(friend.userId, "${friend.username} hat deinen Snap gespeichert.")
@@ -532,11 +605,27 @@ class Messenger(
         if (!inForeground) Notifier.notify(context, friend.userId, friend.username, text)
     }
 
+    /** Like runCatching, but lets coroutine cancellation through (it is not an error). */
+    private inline fun <T> attempt(block: () -> T): Result<T> =
+        try {
+            Result.success(block())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+
     companion object {
         private const val TAG = "Messenger"
 
         /** Receipt reference for screenshots of the chat itself (not of a snap). */
         const val CHAT_REF = "chat"
+
+        /** Item flag: video should loop. */
+        const val FLAG_LOOP = "loop"
+
+        /** How long a viewed snap can still be replayed (once). */
+        const val REPLAY_WINDOW_MS = 24 * 60 * 60 * 1000L
     }
 }
 

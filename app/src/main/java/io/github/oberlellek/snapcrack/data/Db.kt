@@ -30,6 +30,8 @@ data class Item(
     val status: String,
     val flags: Set<String> = emptySet(),
     val createdAt: Long,
+    /** When an incoming snap was first viewed (it may be replayed once for a while after that). */
+    val viewedAt: Long? = null,
 ) {
     val isVideo: Boolean get() = mediaType?.startsWith("video/") == true
 
@@ -43,6 +45,8 @@ data class Item(
         const val STATUS_FAILED = "failed"
         const val STATUS_OPENED = "opened"
         const val STATUS_NEW = "new"
+        /** Incoming snap that was viewed once and can still be replayed once. */
+        const val STATUS_REPLAYABLE = "replayable"
         const val STATUS_UNREAD = "unread"
         const val STATUS_READ = "read"
     }
@@ -54,7 +58,7 @@ data class PendingReceipt(val id: Long, val peerId: String, val kind: String, va
  * Everything the app keeps, stored only on this phone. Chats are never uploaded anywhere;
  * received media is deleted after viewing unless saved to the gallery.
  */
-class Db(context: Context, name: String = "snapcrack.db") : SQLiteOpenHelper(context, name, null, 1) {
+class Db(context: Context, name: String = "snapcrack.db") : SQLiteOpenHelper(context, name, null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -80,7 +84,8 @@ class Db(context: Context, name: String = "snapcrack.db") : SQLiteOpenHelper(con
                 seconds INTEGER,
                 status TEXT NOT NULL,
                 flags TEXT NOT NULL DEFAULT '',
-                created_at INTEGER NOT NULL)""",
+                created_at INTEGER NOT NULL,
+                viewed_at INTEGER)""",
         )
         db.execSQL("CREATE INDEX items_peer ON items (peer_id, created_at)")
         db.execSQL(
@@ -92,7 +97,9 @@ class Db(context: Context, name: String = "snapcrack.db") : SQLiteOpenHelper(con
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) db.execSQL("ALTER TABLE items ADD COLUMN viewed_at INTEGER")
+    }
 
     // --- friends ---
 
@@ -198,6 +205,18 @@ class Db(context: Context, name: String = "snapcrack.db") : SQLiteOpenHelper(con
 
     fun setMedia(id: String, path: String?) = update("items", "id", id) { put("media_path", path) }
 
+    fun setViewed(id: String, time: Long) = update("items", "id", id) {
+        put("status", Item.STATUS_REPLAYABLE)
+        put("viewed_at", time)
+    }
+
+    /** Snaps whose replay window is over. */
+    fun expiredReplays(viewedBefore: Long): List<Item> =
+        readableDatabase.rawQuery(
+            "SELECT * FROM items WHERE status = ? AND viewed_at < ?",
+            arrayOf(Item.STATUS_REPLAYABLE, viewedBefore.toString()),
+        ).use { c -> c.list { it.toItem() } }
+
     fun addFlag(id: String, flag: String) {
         val item = item(id) ?: return
         update("items", "id", id) { put("flags", (item.flags + flag).joinToString(",")) }
@@ -212,6 +231,14 @@ class Db(context: Context, name: String = "snapcrack.db") : SQLiteOpenHelper(con
 
     fun deleteItems(peerId: String) {
         writableDatabase.delete("items", "peer_id = ?", arrayOf(peerId))
+    }
+
+    fun deleteFriend(userId: String) {
+        writableDatabase.delete("friends", "user_id = ?", arrayOf(userId))
+    }
+
+    fun deleteReceiptsFor(peerId: String) {
+        writableDatabase.delete("pending_receipts", "peer_id = ?", arrayOf(peerId))
     }
 
     // --- receipts waiting to be sent ---
@@ -283,5 +310,6 @@ class Db(context: Context, name: String = "snapcrack.db") : SQLiteOpenHelper(con
         status = str("status")!!,
         flags = str("flags").orEmpty().split(',').filter { it.isNotEmpty() }.toSet(),
         createdAt = long("created_at"),
+        viewedAt = getColumnIndexOrThrow("viewed_at").let { if (isNull(it)) null else getLong(it) },
     )
 }

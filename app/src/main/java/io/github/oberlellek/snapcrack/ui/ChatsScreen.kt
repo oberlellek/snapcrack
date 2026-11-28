@@ -14,6 +14,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -24,6 +26,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +43,7 @@ import io.github.oberlellek.snapcrack.data.Friend
 import io.github.oberlellek.snapcrack.data.Item
 import io.github.oberlellek.snapcrack.messaging.Messenger
 import io.github.oberlellek.snapcrack.net.ReceiptPayload
+import kotlinx.coroutines.launch
 
 private data class ChatRow(val friend: Friend, val last: Item?, val newSnaps: Int, val unread: Int)
 
@@ -59,34 +66,63 @@ fun ChatsScreen(
     }
     val requests by messenger.requests.collectAsStateWithLifecycle()
     val problem by messenger.problem.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { messenger.syncNow() }
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        messenger.syncNow()
+        messenger.refreshFriendsNow()
+    }
+
+    fun act(block: suspend () -> Result<*>) {
+        scope.launch {
+            busy = true
+            block()
+            busy = false
+        }
+    }
 
     Column(Modifier.fillMaxSize().background(Color.Black)) {
         ScreenHeader("Chats", onBack = onBack) {
             IconButton(onClick = { messenger.syncNow() }) {
                 Icon(Icons.Filled.Refresh, contentDescription = "Aktualisieren", tint = Color.White)
             }
-            Box {
-                IconButton(onClick = onOpenFriends) {
-                    Icon(Icons.Filled.PersonAdd, contentDescription = "Freunde", tint = Color.White)
-                }
-                val incoming = requests?.incoming?.size ?: 0
-                if (incoming > 0) {
-                    Box(
-                        Modifier.align(Alignment.TopEnd).padding(6.dp).size(10.dp).clip(RoundedCornerShape(5.dp)).background(SnapColor),
-                    )
-                }
+            IconButton(onClick = onOpenFriends) {
+                Icon(Icons.Filled.PersonAdd, contentDescription = "Freunde verwalten", tint = Color.White)
             }
             IconButton(onClick = onOpenSettings) {
                 Icon(Icons.Filled.Settings, contentDescription = "Einstellungen", tint = Color.White)
             }
         }
+        NetworkAccessBanner()
         problem?.let { Banner(it, actionLabel = "Nochmal", onAction = { messenger.syncNow() }, onDismiss = { messenger.clearProblem() }) }
+
+        // New friend requests are answered right here, no need to go to "Freunde verwalten".
+        val incoming = requests?.incoming.orEmpty()
+        if (incoming.isNotEmpty()) {
+            SectionTitle("Freundschaftsanfragen")
+            incoming.forEach { request ->
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Avatar(request.user.username, request.user.userId, 40.dp)
+                    HSpace(12.dp)
+                    Text(request.user.username, color = Color.White, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                    IconButton(enabled = !busy, onClick = { act { messenger.acceptRequest(request.id) } }) {
+                        Icon(Icons.Filled.Check, contentDescription = "Annehmen", tint = Color(0xFF3CC7A4))
+                    }
+                    IconButton(enabled = !busy, onClick = { act { messenger.deleteRequest(request.id) } }) {
+                        Icon(Icons.Filled.Close, contentDescription = "Ablehnen", tint = Color(0xFFFF6B6B))
+                    }
+                }
+            }
+            SectionTitle("Chats")
+        }
 
         val list = rows
         when {
             list == null -> Unit
-            list.isEmpty() -> Column(Modifier.padding(24.dp)) {
+            list.isEmpty() && incoming.isEmpty() -> Column(Modifier.padding(24.dp)) {
                 Text("Noch keine Freunde", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 VSpace(8.dp)
                 Text(
@@ -152,12 +188,15 @@ private fun describe(row: ChatRow): Pair<String, Color> {
         Item.KIND_SNAP -> if (last.outgoing) {
             when {
                 ReceiptPayload.SCREENSHOT in last.flags -> "Screenshot gemacht!"
+                ReceiptPayload.REPLAYED in last.flags -> "Nochmal angesehen"
                 ReceiptPayload.SAVED in last.flags -> "Gespeichert"
                 last.status == Item.STATUS_SENDING -> "Wird gesendet …"
                 last.status == Item.STATUS_FAILED -> "Nicht gesendet"
                 last.status == Item.STATUS_OPENED -> "Geöffnet"
                 else -> "Gesendet"
             }
+        } else if (last.status == Item.STATUS_REPLAYABLE) {
+            "Angesehen · im Chat einmal wiederholbar"
         } else {
             "Snap angesehen"
         }

@@ -74,11 +74,17 @@ import java.io.File
  * then its file is deleted and the sender gets an "opened" receipt.
  */
 @Composable
-fun SnapViewer(messenger: Messenger, peerId: String, onClose: () -> Unit) {
+fun SnapViewer(messenger: Messenger, peerId: String, replayId: String?, onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     // Snapshot of the queue when the viewer opens; new snaps arriving meanwhile wait for next time.
-    val snaps = remember(peerId) { messenger.db.newSnaps(peerId) }
+    val snaps = remember(peerId, replayId) {
+        if (replayId != null) {
+            listOfNotNull(messenger.db.item(replayId)?.takeIf { it.status == Item.STATUS_REPLAYABLE })
+        } else {
+            messenger.db.newSnaps(peerId)
+        }
+    }
     val friendName = remember(peerId) { messenger.db.friend(peerId)?.username.orEmpty() }
     var index by remember { mutableIntStateOf(0) }
     val opened = remember { mutableSetOf<String>() }
@@ -92,7 +98,7 @@ fun SnapViewer(messenger: Messenger, peerId: String, onClose: () -> Unit) {
     val current = snaps[index.coerceAtMost(snaps.lastIndex)]
 
     fun markOpened(item: Item) {
-        if (opened.add(item.id)) messenger.markSnapOpened(item)
+        if (opened.add(item.id)) messenger.markSnapViewed(item)
     }
 
     fun next() {
@@ -126,7 +132,12 @@ fun SnapViewer(messenger: Messenger, peerId: String, onClose: () -> Unit) {
         val file = current.mediaPath?.let(::File)
         when {
             file == null || !file.exists() -> Text("Snap nicht mehr vorhanden", color = Color.White, modifier = Modifier.align(Alignment.Center))
-            current.isVideo -> SnapVideo(file, current.id, onEnded = { next() }, onProgress = { scope.launch { progress.snapTo(it) } })
+            current.isVideo -> SnapVideo(
+                file, current.id,
+                loop = Messenger.FLAG_LOOP in current.flags,
+                onEnded = { next() },
+                onProgress = { scope.launch { progress.snapTo(it) } },
+            )
             else -> {
                 SnapPhoto(file)
                 LaunchedEffect(current.id) {
@@ -140,6 +151,10 @@ fun SnapViewer(messenger: Messenger, peerId: String, onClose: () -> Unit) {
         }
 
         Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 8.dp, vertical = 6.dp)) {
+            if (replayId != null) {
+                Text("Wiederholung – danach ist der Snap weg", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
+                VSpace(4.dp)
+            }
             // One progress segment per snap in the queue.
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
                 snaps.forEachIndexed { i, _ ->
@@ -213,12 +228,14 @@ private fun SnapPhoto(file: File) {
 
 @OptIn(UnstableApi::class)
 @Composable
-private fun SnapVideo(file: File, key: String, onEnded: () -> Unit, onProgress: (Float) -> Unit) {
+private fun SnapVideo(file: File, key: String, loop: Boolean, onEnded: () -> Unit, onProgress: (Float) -> Unit) {
     val context = LocalContext.current
     val ended by rememberUpdatedState(onEnded)
     val player = remember(key) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+            // Looping videos run until the viewer taps; otherwise the viewer moves on at the end.
+            repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
             playWhenReady = true
             prepare()
         }

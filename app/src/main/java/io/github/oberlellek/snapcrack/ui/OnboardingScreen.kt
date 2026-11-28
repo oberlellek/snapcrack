@@ -58,6 +58,7 @@ fun OnboardingScreen(messenger: Messenger, onBack: () -> Unit, onDone: () -> Uni
 
     Column(Modifier.fillMaxSize().background(Color.Black).imePadding()) {
         ScreenHeader("Konto erstellen", onBack = onBack)
+        NetworkAccessBanner()
         Column(
             Modifier
                 .fillMaxSize()
@@ -123,7 +124,7 @@ fun OnboardingScreen(messenger: Messenger, onBack: () -> Unit, onDone: () -> Uni
                                     onDone()
                                 }
                             }
-                            .onFailure { error = it.message ?: "Registrierung fehlgeschlagen" }
+                            .onFailure { error = messenger.describe(it) }
                     }
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
