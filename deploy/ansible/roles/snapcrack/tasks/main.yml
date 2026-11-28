@@ -64,6 +64,11 @@
           SNAPCRACK_INVITE_CODE={{ snapcrack_invite_code }}
           SNAPCRACK_RETENTION_HOURS={{ snapcrack_retention_hours }}
           SNAPCRACK_MAX_BLOB_MB={{ snapcrack_max_blob_mb }}
+          {% if snapcrack_ntfy_enabled | bool %}
+          # Pushes to the own ntfy stay inside the Docker network (its public name may resolve
+          # to a local address on this server, and hairpinning through nginx is not needed).
+          SNAPCRACK_PUSH_INTERNAL={{ snapcrack_ntfy_domain }}=http://ntfy:80
+          {% endif %}
       no_log: true
 
     - name: Build and start containers

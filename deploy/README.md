@@ -124,6 +124,10 @@ Der Server schickt nur einen inhaltslosen Weckruf (`{"t":"inbox"}`). Die App hol
 | Inhalte | keine | keine |
 | Für Freunde | ntfy installieren, fertig | ntfy installieren und unter *Einstellungen → Standard-Server* deine Push-Domain eintragen, **bevor** sie Snapcrack verbinden |
 
+Mit eigenem ntfy schickt der Server die Weckrufe direkt im Docker-Netz an den ntfy-Container, nicht über die öffentliche
+Push-Domain. Die löst auf dem Server selbst oft zu einer lokalen Adresse wie `127.0.1.1` auf (Eintrag in `/etc/hosts`),
+und solche Adressen blockt der Server bei Push-Zielen absichtlich.
+
 Ohne ntfy funktioniert die App trotzdem. Neue Snaps kommen dann beim Öffnen der App und über eine Hintergrundabfrage etwa alle 15 bis 30 Minuten.
 
 ## Einstellungen des Servers (`server.env`)
@@ -134,6 +138,7 @@ Ohne ntfy funktioniert die App trotzdem. Neue Snaps kommen dann beim Öffnen der
 | `SNAPCRACK_RETENTION_HOURS` | `168` | Nicht abgeholte Nachrichten werden danach gelöscht |
 | `SNAPCRACK_MAX_BLOB_MB` | `200` | Maximale Dateigröße (verschlüsselt) |
 | `SNAPCRACK_PUSH_ALLOW_PRIVATE` | `0` | `1` erlaubt Push-Endpunkte im privaten Netz (nur für eigene Setups ohne öffentliche IP) |
+| `SNAPCRACK_PUSH_INTERNAL` | – | `push.example.org=http://ntfy:80`: Pushes an diese Domain gehen direkt an den ntfy-Container im Docker-Netz. Setzt das Playbook automatisch, wenn ntfy aktiv ist. |
 
 ## Lokal ausprobieren
 

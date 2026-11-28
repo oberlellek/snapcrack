@@ -521,3 +521,48 @@ func TestPushFailureLogsHostAndReasonButNotTopic(t *testing.T) {
 		t.Fatalf("log must not contain the topic: %s", out)
 	}
 }
+
+// The own ntfy is reached inside the Docker network: its public name may resolve to a local
+// address on the server (e.g. 127.0.1.1 from /etc/hosts), which the guard rightly refuses.
+func TestPushToOwnNtfyGoesThroughInternalAddress(t *testing.T) {
+	var gotPath, gotQuery, gotHost, gotBody string
+	ntfy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		gotPath, gotQuery, gotHost, gotBody = r.URL.Path, r.URL.RawQuery, r.Host, string(body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ntfy.Close()
+
+	internal, err := ParseInternalPushHosts("push.example.org=" + ntfy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	// Private addresses NOT allowed: only the configured internal route may reach them.
+	p := NewPusher(false, false, slog.New(slog.NewTextHandler(&logs, nil)))
+	p.SetInternal(internal)
+	p.Notify("user", "https://push.example.org/upAbC123?up=1", "inbox")
+	p.Wait()
+	if gotPath != "/upAbC123" || gotQuery != "up=1" || gotHost != "push.example.org" || gotBody != `{"t":"inbox"}` {
+		t.Fatalf("got path=%q query=%q host=%q body=%q, logs: %s", gotPath, gotQuery, gotHost, gotBody, logs.String())
+	}
+	// Other hosts are still guarded.
+	if err := p.send("https://other.example.org.localhost/up", "inbox"); err == nil {
+		t.Fatal("non-internal local address should be refused")
+	}
+}
+
+func TestParseInternalPushHosts(t *testing.T) {
+	got, err := ParseInternalPushHosts(" Push.Example.org=http://ntfy:80 , a.b=https://x:8443/base ")
+	if err != nil || len(got) != 2 || got["push.example.org"].Host != "ntfy:80" || got["a.b"].Path != "/base" {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	for _, bad := range []string{"push.example.org", "x=ftp://y", "x=http://"} {
+		if _, err := ParseInternalPushHosts(bad); err == nil {
+			t.Errorf("%q should be rejected", bad)
+		}
+	}
+	if got, err := ParseInternalPushHosts(""); err != nil || len(got) != 0 {
+		t.Fatal("empty spec should be fine")
+	}
+}

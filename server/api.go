@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ type Config struct {
 	MaxBlobBytes     int64
 	PushAllowPrivate bool
 	PushAllowHTTP    bool
+	PushInternal     map[string]*url.URL
 }
 
 type Server struct {
@@ -48,6 +50,7 @@ var usernamePattern = regexp.MustCompile(`^[a-z0-9_.]{3,24}$`)
 func NewServer(cfg Config, store *Store, log *slog.Logger) *Server {
 	s := &Server{cfg: cfg, store: store, hub: NewHub(), log: log}
 	s.pusher = NewPusher(cfg.PushAllowPrivate, cfg.PushAllowHTTP, log)
+	s.pusher.SetInternal(cfg.PushInternal)
 	s.pusher.onGone = func(userID, endpoint string) {
 		_ = store.ClearPushEndpoint(context.Background(), userID, endpoint)
 	}

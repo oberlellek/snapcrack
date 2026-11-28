@@ -61,10 +61,15 @@ func (h *Hub) Notify(userID, kind string) {
 type Pusher struct {
 	client    *http.Client
 	allowHTTP bool
-	log       *slog.Logger
-	sem       chan struct{}
-	onGone    func(userID, endpoint string)
-	wg        sync.WaitGroup
+	// Push hosts that are delivered inside the Docker network instead (own ntfy), e.g.
+	// "push.example.org" -> http://ntfy:80. Configured by the admin, so not subject to the
+	// private-address guard.
+	internal       map[string]*url.URL
+	internalClient *http.Client
+	log            *slog.Logger
+	sem            chan struct{}
+	onGone         func(userID, endpoint string)
+	wg             sync.WaitGroup
 }
 
 func NewPusher(allowPrivate, allowHTTP bool, log *slog.Logger) *Pusher {
@@ -105,8 +110,36 @@ func NewPusher(allowPrivate, allowHTTP bool, log *slog.Logger) *Pusher {
 		allowHTTP: allowHTTP,
 		log:       log,
 		sem:       make(chan struct{}, 16),
+		internal:  map[string]*url.URL{},
+		internalClient: &http.Client{
+			Timeout: 15 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	}
 }
+
+// ParseInternalPushHosts reads "host=http://base[,host2=http://base2]".
+func ParseInternalPushHosts(spec string) (map[string]*url.URL, error) {
+	out := map[string]*url.URL{}
+	for _, entry := range strings.Split(spec, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		host, base, ok := strings.Cut(entry, "=")
+		u, err := url.Parse(strings.TrimSpace(base))
+		if !ok || err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return nil, fmt.Errorf("invalid internal push host %q (want host=http://address)", entry)
+		}
+		out[strings.ToLower(strings.TrimSpace(host))] = u
+	}
+	return out, nil
+}
+
+// SetInternal routes pushes for the given public hosts to internal addresses.
+func (p *Pusher) SetInternal(hosts map[string]*url.URL) { p.internal = hosts }
 
 var cgnat = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
 
@@ -196,15 +229,27 @@ const defaultRetryDelay = 5 * time.Second
 func (p *Pusher) send(endpoint, kind string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(`{"t":"`+kind+`"}`))
+	target, client, host := endpoint, p.client, ""
+	if u, err := url.Parse(endpoint); err == nil {
+		if base, ok := p.internal[strings.ToLower(u.Hostname())]; ok {
+			internal := *base
+			internal.Path = strings.TrimSuffix(base.Path, "/") + u.Path
+			internal.RawQuery = u.RawQuery
+			target, client, host = internal.String(), p.internalClient, u.Host
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(`{"t":"`+kind+`"}`))
 	if err != nil {
 		return err
+	}
+	if host != "" {
+		req.Host = host
 	}
 	req.Header.Set("Content-Type", "application/json")
 	// Web Push style headers; ntfy ignores them, other distributors may need them.
 	req.Header.Set("TTL", "86400")
 	req.Header.Set("Urgency", "high")
-	resp, err := p.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}

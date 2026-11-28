@@ -120,3 +120,33 @@ jobs:
           sudo fail2ban-regex /var/log/nginx/snapcrack-ntfy-junk.log /etc/fail2ban/filter.d/snapcrack-junk.conf | tee /tmp/f2b-ntfy.txt
           grep -q 'Lines: 2 lines, 0 ignored, 2 matched' /tmp/f2b-ntfy.txt
           sudo fail2ban-client status snapcrack-ntfy-junk
+
+      # Full deployment on the runner (server + ntfy via Docker Compose). A message must wake the
+      # recipient through ntfy. The public push domain does not resolve here, so this only works
+      # through the internal route to the ntfy container, like on a real server.
+      - name: End-to-end deployment with ntfy
+        working-directory: deploy/ansible
+        run: |
+          pkill -f "http.server 8088" || true
+          ansible-playbook -i /tmp/roletest/inventory.ini snapcrack.yml --tags server
+          sudo grep -q 'SNAPCRACK_PUSH_INTERNAL=push.example.org=http://ntfy:80' /opt/snapcrack/server.env
+
+          API=http://127.0.0.1:9087
+          reg() { curl -fsS -X POST $API/v1/register -d "{\"username\":\"$1\",\"inviteCode\":\"ci-invite-code\",\"boxKey\":\"YQ==\",\"signKey\":\"YQ==\"}"; }
+          A=$(reg ci_anna); B=$(reg ci_ben)
+          TA=$(echo "$A" | jq -r .token); TB=$(echo "$B" | jq -r .token); BID=$(echo "$B" | jq -r .userId)
+          curl -fsS -X POST -H "Authorization: Bearer $TA" $API/v1/friends/requests -d '{"username":"ci_ben"}'
+          RID=$(curl -fsS -H "Authorization: Bearer $TB" $API/v1/friends | jq -r '.incoming[0].id')
+          curl -fsS -X POST -H "Authorization: Bearer $TB" $API/v1/friends/requests/$RID/accept
+          curl -fsS -X PUT -H "Authorization: Bearer $TB" $API/v1/me/push -d '{"endpoint":"https://push.example.org/upCiTopic1234?up=1"}'
+
+          # Listen on the topic like the ntfy app does, then send.
+          curl -sN http://127.0.0.1:8088/upCiTopic1234/json > /tmp/ntfy-stream.txt &
+          sleep 2
+          curl -fsS -X POST -H "Authorization: Bearer $TA" $API/v1/messages -d "{\"recipients\":[{\"userId\":\"$BID\",\"envelope\":\"YQ==\"}]}"
+          sleep 3
+          cat /tmp/ntfy-stream.txt
+          grep -q 'inbox' /tmp/ntfy-stream.txt
+
+          (cd /opt/snapcrack && sudo docker compose logs server) | tee /tmp/server.log
+          if grep -q 'push failed' /tmp/server.log; then echo "push failed"; exit 1; fi

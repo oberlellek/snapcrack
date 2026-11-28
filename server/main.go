@@ -49,6 +49,11 @@ func configFromEnv() (Config, error) {
 		return cfg, errors.New("SNAPCRACK_MAX_BLOB_MB must be a positive number")
 	}
 	cfg.MaxBlobBytes = int64(mb) * 1024 * 1024
+	internal, err := ParseInternalPushHosts(os.Getenv("SNAPCRACK_PUSH_INTERNAL"))
+	if err != nil {
+		return cfg, err
+	}
+	cfg.PushInternal = internal
 	if cfg.InviteCode == "" && !cfg.OpenRegistration {
 		return cfg, errors.New("set SNAPCRACK_INVITE_CODE (or SNAPCRACK_OPEN_REGISTRATION=1 to let anyone register)")
 	}
