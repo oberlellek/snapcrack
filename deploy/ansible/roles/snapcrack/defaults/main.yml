@@ -14,7 +14,7 @@ snapcrack_ntfy_port: 8088
 snapcrack_manage_nginx: true
 snapcrack_nginx_sites_available: /etc/nginx/sites-available
 snapcrack_nginx_sites_enabled: /etc/nginx/sites-enabled
-snapcrack_nginx_reload_command: systemctl reload nginx
+snapcrack_nginx_reload_command: systemctl reload-or-restart nginx
 snapcrack_nginx_access_log: false
 # Also listen on IPv6 ([::]:80 / [::]:443).
 snapcrack_nginx_ipv6: true
