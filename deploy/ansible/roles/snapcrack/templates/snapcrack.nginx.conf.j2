@@ -1,13 +1,18 @@
-# Managed by Ansible (deploy/ansible/snapcrack.yml). Manual changes will be overwritten.
+# Managed by Ansible (deploy/ansible, role "snapcrack"). Manual changes will be overwritten.
+# Certificates are not managed here: run certbot yourself, the role only checks that they exist.
 {% macro http_server(domain) %}
 server {
     listen 80;
+{% if snapcrack_nginx_ipv6 | bool %}
     listen [::]:80;
+{% endif %}
     server_name {{ domain }};
 
+{% if snapcrack_acme_webroot | length > 0 %}
     location /.well-known/acme-challenge/ {
         root {{ snapcrack_acme_webroot }};
     }
+{% endif %}
 {% if tls_ready[domain] %}
     location / {
         return 301 https://$host$request_uri;
@@ -22,12 +27,18 @@ server {
 {% endmacro %}
 {% macro tls(domain) %}
     listen 443 ssl;
+{% if snapcrack_nginx_ipv6 | bool %}
     listen [::]:443 ssl;
+{% endif %}
     server_name {{ domain }};
-    ssl_certificate /etc/letsencrypt/live/{{ domain }}/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/{{ domain }}/privkey.pem;
-{% if certbot_options.stat.exists %}
+    ssl_certificate {{ cert_dir[domain] }}/fullchain.pem;
+    ssl_certificate_key {{ cert_dir[domain] }}/privkey.pem;
+{% if snapcrack_certbot_options.stat.exists %}
     include /etc/letsencrypt/options-ssl-nginx.conf;
+{% else %}
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
 {% endif %}
 {% if not snapcrack_nginx_access_log %}
     access_log off;

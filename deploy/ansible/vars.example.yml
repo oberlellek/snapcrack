@@ -1,7 +1,8 @@
 # Copy to group_vars/snapcrack.yml and adjust. That file is git-ignored.
+# Everything you set here overrides the defaults in roles/snapcrack/defaults/main.yml.
 # Better: encrypt the invite code with `ansible-vault encrypt_string`.
 
-# Subdomain of the Snapcrack API (the app asks for https://<this>).
+# Subdomain of the Snapcrack API (the app asks for this address).
 snapcrack_domain: snap.example.org
 
 # Friends need this code once to create their account. At least 8 characters.
@@ -21,5 +22,23 @@ snapcrack_ntfy_enabled: false
 snapcrack_ntfy_domain: push.example.org
 snapcrack_ntfy_port: 8088
 
-# Let the playbook write /etc/nginx/sites-available/snapcrack.conf.
+# --- nginx and certificates ---
+# The role writes /etc/nginx/sites-available/snapcrack.conf (+ link in sites-enabled).
+# Certificates are yours: run certbot yourself, e.g.
+#   certbot certonly -d snap.example.org --dns-cloudflare --dns-cloudflare-credentials /root/.secrets/cloudflare.ini
+# The role switches HTTPS on as soon as /etc/letsencrypt/live/<cert name>/fullchain.pem exists.
 snapcrack_manage_nginx: true
+
+# Directory names under /etc/letsencrypt/live/. Defaults to the domain; set it if one
+# certificate covers several domains or you use a wildcard certificate.
+# snapcrack_cert_name: snap.example.org
+# snapcrack_ntfy_cert_name: example.org
+
+# Only needed for HTTP challenges (certbot --webroot -w <dir>); leave empty for DNS challenges.
+# snapcrack_acme_webroot: /var/www/certbot
+
+# Put a reload-nginx script into /etc/letsencrypt/renewal-hooks/deploy/ (if that directory exists).
+# snapcrack_certbot_reload_hook: true
+
+# Set to false if the server has no IPv6.
+# snapcrack_nginx_ipv6: true

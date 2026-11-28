@@ -1,0 +1,160 @@
+- name: Check required variables
+  tags: [always]
+  ansible.builtin.assert:
+    that:
+      - snapcrack_domain is defined and snapcrack_domain | length > 0
+      - snapcrack_invite_code is defined and snapcrack_invite_code | length >= 8
+      - not snapcrack_ntfy_enabled | bool or snapcrack_ntfy_domain | length > 0
+    fail_msg: >-
+      Set snapcrack_domain and snapcrack_invite_code (>= 8 characters), and snapcrack_ntfy_domain
+      if ntfy is enabled. See vars.example.yml.
+    quiet: true
+
+# --- Server (Docker Compose) ---
+
+- name: Deploy the server
+  tags: [server]
+  block:
+    - name: Create directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner | default('root') }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "{{ snapcrack_dir }}", mode: "0750" }
+        - { path: "{{ snapcrack_dir }}/server", mode: "0750" }
+        # The container runs as uid 10001.
+        - { path: "{{ snapcrack_dir }}/data", owner: "10001", mode: "0700" }
+        - { path: "{{ snapcrack_dir }}/ntfy", mode: "0750" }
+
+    - name: Copy server sources
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../server/{{ item }}"
+        dest: "{{ snapcrack_dir }}/server/{{ item }}"
+        mode: "0640"
+      loop: "{{ lookup('ansible.builtin.fileglob', playbook_dir + '/../../server/*', wantlist=True) | map('basename') | list
+        + ['.dockerignore'] }}"
+
+    - name: Copy compose file
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../docker-compose.yml"
+        dest: "{{ snapcrack_dir }}/docker-compose.yml"
+        mode: "0640"
+
+    - name: Write compose settings
+      ansible.builtin.copy:
+        dest: "{{ snapcrack_dir }}/.env"
+        mode: "0600"
+        content: |
+          # Managed by Ansible.
+          SNAPCRACK_PORT={{ snapcrack_port }}
+          NTFY_PORT={{ snapcrack_ntfy_port }}
+          {% if snapcrack_ntfy_enabled | bool %}
+          COMPOSE_PROFILES=ntfy
+          NTFY_BASE_URL=https://{{ snapcrack_ntfy_domain }}
+          {% endif %}
+
+    - name: Write server settings
+      ansible.builtin.copy:
+        dest: "{{ snapcrack_dir }}/server.env"
+        mode: "0600"
+        content: |
+          # Managed by Ansible.
+          SNAPCRACK_INVITE_CODE={{ snapcrack_invite_code }}
+          SNAPCRACK_RETENTION_HOURS={{ snapcrack_retention_hours }}
+          SNAPCRACK_MAX_BLOB_MB={{ snapcrack_max_blob_mb }}
+      no_log: true
+
+    - name: Build and start containers
+      ansible.builtin.command:
+        cmd: docker compose up --detach --build --remove-orphans --quiet-pull
+        chdir: "{{ snapcrack_dir }}"
+      register: compose_up
+      changed_when: compose_up.stderr is search('(Recreated|Created|Started)')
+
+    - name: Wait until the server answers
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ snapcrack_port }}/healthz"
+        return_content: true
+      register: health
+      until: health.status == 200
+      retries: 15
+      delay: 2
+      when: not ansible_check_mode
+
+# --- nginx ---
+
+- name: Configure nginx
+  tags: [nginx]
+  when: snapcrack_manage_nginx | bool
+  block:
+    - name: Sites served by nginx
+      ansible.builtin.set_fact:
+        snapcrack_sites: >-
+          {{ [{'domain': snapcrack_domain, 'cert': snapcrack_cert_name}]
+             + ([{'domain': snapcrack_ntfy_domain, 'cert': snapcrack_ntfy_cert_name}] if snapcrack_ntfy_enabled | bool else []) }}
+
+    - name: Look for certificates
+      ansible.builtin.stat:
+        path: "{{ snapcrack_letsencrypt_live }}/{{ item.cert }}/fullchain.pem"
+      loop: "{{ snapcrack_sites }}"
+      loop_control:
+        label: "{{ item.domain }}"
+      register: snapcrack_certs
+
+    - name: Look for certbot's nginx TLS options
+      ansible.builtin.stat:
+        path: /etc/letsencrypt/options-ssl-nginx.conf
+      register: snapcrack_certbot_options
+
+    - name: Create ACME webroot (HTTP challenge only)
+      ansible.builtin.file:
+        path: "{{ snapcrack_acme_webroot }}"
+        state: directory
+        mode: "0755"
+      when: snapcrack_acme_webroot | length > 0
+
+    - name: Write nginx site
+      ansible.builtin.template:
+        src: snapcrack.nginx.conf.j2
+        dest: "{{ snapcrack_nginx_sites_available }}/snapcrack.conf"
+        mode: "0644"
+      vars:
+        tls_ready: "{{ dict(snapcrack_certs.results | map(attribute='item.domain') | zip(snapcrack_certs.results | map(attribute='stat.exists'))) }}"
+        cert_dir: "{{ dict(snapcrack_sites | map(attribute='domain') | zip(snapcrack_sites | map(attribute='cert') | map('regex_replace', '^', snapcrack_letsencrypt_live + '/'))) }}"
+      notify: Reload nginx
+
+    - name: Enable nginx site
+      ansible.builtin.file:
+        src: "{{ snapcrack_nginx_sites_available }}/snapcrack.conf"
+        dest: "{{ snapcrack_nginx_sites_enabled }}/snapcrack.conf"
+        state: link
+      notify: Reload nginx
+
+    - name: Look for certbot's renewal hook directory
+      ansible.builtin.stat:
+        path: /etc/letsencrypt/renewal-hooks/deploy
+      register: snapcrack_hook_dir
+
+    - name: Reload nginx after certificate renewals
+      ansible.builtin.copy:
+        dest: /etc/letsencrypt/renewal-hooks/deploy/snapcrack-reload-nginx.sh
+        mode: "0755"
+        content: |
+          #!/bin/sh
+          # Managed by Ansible (snapcrack): load renewed certificates.
+          nginx -t && {{ snapcrack_nginx_reload_command }}
+      when: snapcrack_certbot_reload_hook | bool and snapcrack_hook_dir.stat.isdir | default(false)
+
+    - name: Remind about certificates
+      ansible.builtin.debug:
+        msg: >-
+          No certificate for {{ item.item.domain }} at {{ snapcrack_letsencrypt_live }}/{{ item.item.cert }}/ yet,
+          so nginx only answers on port 80 with "HTTPS is not set up yet". Get one with certbot
+          (e.g. certbot certonly -d {{ item.item.domain }} --dns-cloudflare --dns-cloudflare-credentials <path>)
+          and run this playbook again.
+      loop: "{{ snapcrack_certs.results }}"
+      loop_control:
+        label: "{{ item.item.domain }}"
+      when: not item.stat.exists

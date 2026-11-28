@@ -13,12 +13,14 @@ Inhalte, Dateitypen (Foto/Video/Text/Lesebestätigung) und Bilder kann er nicht 
 |---|---|
 | [`../server/`](../server) | Go-Server mit SQLite, als Docker-Image gebaut |
 | [`docker-compose.yml`](docker-compose.yml) | Server und optional ntfy, nur auf `127.0.0.1` erreichbar |
-| [`ansible/snapcrack.yml`](ansible/snapcrack.yml) | Idempotentes Deployment inklusive nginx-Site |
-| [`ansible/templates/snapcrack.nginx.conf.j2`](ansible/templates/snapcrack.nginx.conf.j2) | nginx-Reverse-Proxy (TLS, Uploads, Live-Events) |
+| [`ansible/snapcrack.yml`](ansible/snapcrack.yml) | Playbook, wendet die Rolle `snapcrack` an |
+| [`ansible/roles/snapcrack/`](ansible/roles/snapcrack) | Idempotentes Deployment inklusive nginx-Site, Standardwerte in `defaults/main.yml` |
+| [`ansible/roles/snapcrack/templates/snapcrack.nginx.conf.j2`](ansible/roles/snapcrack/templates/snapcrack.nginx.conf.j2) | nginx-Reverse-Proxy (TLS, Uploads, Live-Events) |
 
 ## Deployment mit Ansible
 
-Voraussetzungen auf dem Server: Docker mit dem Compose-Plugin (`docker compose`), nginx und certbot.
+Voraussetzungen auf dem Server: Docker mit dem Compose-Plugin (`docker compose`) und nginx.
+Zertifikate holst du selbst mit certbot. Das Playbook ruft certbot nie auf, es schaut nur, ob die Zertifikate da sind.
 Auf deinem Rechner: `ansible-core`.
 
 ```bash
@@ -28,6 +30,7 @@ mkdir -p group_vars && cp vars.example.yml group_vars/snapcrack.yml
 ```
 
 In `inventory.ini` den Server eintragen, in `group_vars/snapcrack.yml` Domain und Einladungscode. Beide Dateien sind git-ignoriert.
+Alles, was du dort setzt, überschreibt die Standardwerte der Rolle.
 Den Einladungscode am besten verschlüsseln:
 
 ```bash
@@ -40,15 +43,38 @@ Dann:
 ansible-playbook -i inventory.ini snapcrack.yml
 ```
 
-Beim ersten Lauf gibt es noch kein Zertifikat. nginx liefert dann nur die ACME-Challenge aus, sonst nichts.
-Das Playbook sagt am Ende, welcher certbot-Befehl fehlt, z. B.:
+### Zertifikate (certbot machst du, nginx macht das Playbook)
+
+Beim ersten Lauf gibt es noch kein Zertifikat. Die nginx-Site antwortet dann nur auf Port 80 mit „HTTPS is not set up yet“,
+und das Playbook sagt am Ende, für welche Domain das Zertifikat fehlt. Hol es wie gewohnt, z. B. per DNS-Challenge:
 
 ```bash
-sudo certbot certonly --webroot -w /var/www/certbot -d snap.example.org
+sudo certbot certonly -d snap.example.org --dns-cloudflare --dns-cloudflare-credentials /root/.secrets/cloudflare.ini
 ```
 
-Danach das Playbook nochmal laufen lassen, und HTTPS ist aktiv.
-Wenn du nginx lieber selbst pflegst: `snapcrack_manage_nginx: false` setzen und die Vorlage als Vorlage nehmen.
+Mit eigenem ntfy dasselbe für die Push-Domain. Danach das Playbook nochmal laufen lassen, und HTTPS ist aktiv.
+
+Das Playbook sucht `/etc/letsencrypt/live/<name>/fullchain.pem` und `privkey.pem`, wobei `<name>` standardmäßig die Domain ist.
+Deckt ein Zertifikat mehrere Domains ab oder ist es ein Wildcard-Zertifikat, setz `snapcrack_cert_name` bzw. `snapcrack_ntfy_cert_name`
+auf den Ordnernamen. Fehlt certbots `options-ssl-nginx.conf` (z. B. wenn nur das DNS-Plugin installiert ist), setzt die Site selbst TLS 1.2/1.3.
+
+Nach einer automatischen Verlängerung muss nginx das neue Zertifikat laden. Dafür legt das Playbook
+`/etc/letsencrypt/renewal-hooks/deploy/snapcrack-reload-nginx.sh` an, sofern der Ordner existiert. Abschalten mit `snapcrack_certbot_reload_hook: false`.
+
+Wichtig: `certbot certonly` verwenden, nicht `certbot --nginx` ohne `certonly`. Sonst schreibt certbot in die vom Playbook verwaltete Datei.
+Für die HTTP-Challenge statt DNS: `snapcrack_acme_webroot: /var/www/certbot` setzen und `certbot certonly --webroot -w /var/www/certbot -d …` nehmen.
+
+Wenn du nginx lieber komplett selbst pflegst: `snapcrack_manage_nginx: false` setzen und die Vorlage als Vorlage nehmen.
+
+Nur den nginx-Teil ausführen bzw. vorher ansehen, was sich ändern würde:
+
+```bash
+ansible-playbook -i inventory.ini snapcrack.yml --tags nginx
+```
+
+```bash
+ansible-playbook -i inventory.ini snapcrack.yml --check --diff
+```
 
 ### Was das Playbook tut
 
@@ -56,7 +82,7 @@ Wenn du nginx lieber selbst pflegst: `snapcrack_manage_nginx: false` setzen und 
 2. Schreibt `.env` und `server.env` (nur für root lesbar).
 3. `docker compose up -d --build`: Das Image wird auf dem Server gebaut, keine Registry nötig.
 4. Wartet, bis `http://127.0.0.1:8087/healthz` antwortet.
-5. Schreibt die nginx-Site, testet sie mit `nginx -t` und lädt nginx neu.
+5. Schreibt die nginx-Site (mit HTTPS, sobald die Zertifikate da sind), testet sie mit `nginx -t` und lädt nginx neu.
 
 Updates: Repo aktualisieren und das Playbook erneut ausführen.
 

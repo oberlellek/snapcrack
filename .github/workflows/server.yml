@@ -56,3 +56,42 @@ jobs:
           pipx install ansible-core > /dev/null
           printf '[snapcrack]\nlocalhost ansible_connection=local\n' > /tmp/inventory.ini
           ansible-playbook -i /tmp/inventory.ini snapcrack.yml --syntax-check
+
+      # Runs the nginx part of the role against this runner, before and after certbot would have
+      # issued certificates, and checks that settings from group_vars win over role defaults.
+      - name: Test nginx part of the role
+        working-directory: deploy/ansible
+        run: |
+          sudo apt-get install -y -qq nginx > /dev/null
+          mkdir -p /tmp/roletest/group_vars
+          printf '[snapcrack]\nlocalhost ansible_connection=local ansible_python_interpreter=/usr/bin/python3\n' > /tmp/roletest/inventory.ini
+          cat > /tmp/roletest/group_vars/snapcrack.yml <<'VARS'
+          snapcrack_domain: snap.example.org
+          snapcrack_invite_code: "ci-invite-code"
+          snapcrack_port: 9087
+          snapcrack_ntfy_enabled: true
+          snapcrack_ntfy_domain: push.example.org
+          snapcrack_ntfy_cert_name: example.org
+          VARS
+          ansible-playbook -i /tmp/roletest/inventory.ini snapcrack.yml --tags nginx
+          site=/etc/nginx/sites-available/snapcrack.conf
+          grep -q 'HTTPS is not set up yet' $site
+          grep -q 'server_name push.example.org' $site    # group_vars override role defaults
+          if grep -q 'listen 443' $site; then echo 'HTTPS enabled without certificate'; exit 1; fi
+
+          for name in snap.example.org example.org; do
+            sudo mkdir -p /etc/letsencrypt/live/$name
+            sudo openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$name" \
+              -keyout /etc/letsencrypt/live/$name/privkey.pem -out /etc/letsencrypt/live/$name/fullchain.pem 2> /dev/null
+          done
+          sudo mkdir -p /etc/letsencrypt/renewal-hooks/deploy
+          ansible-playbook -i /tmp/roletest/inventory.ini snapcrack.yml --tags nginx
+          grep -q 'proxy_pass http://127.0.0.1:9087' $site
+          grep -q '/etc/letsencrypt/live/example.org/fullchain.pem' $site
+          test -x /etc/letsencrypt/renewal-hooks/deploy/snapcrack-reload-nginx.sh
+          sudo nginx -t
+
+          # A second run must not change anything.
+          ansible-playbook -i /tmp/roletest/inventory.ini snapcrack.yml --tags nginx | tee /tmp/second-run.txt
+          grep -q 'changed=0' /tmp/second-run.txt
+          curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: snap.example.org' http://127.0.0.1/ | grep -q 301

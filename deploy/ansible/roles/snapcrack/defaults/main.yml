@@ -1,0 +1,36 @@
+# Defaults for the snapcrack role. Role defaults have the lowest precedence in Ansible, so
+# anything in group_vars/host_vars/inventory overrides them.
+
+snapcrack_dir: /opt/snapcrack
+snapcrack_port: 8087
+snapcrack_retention_hours: 168
+snapcrack_max_blob_mb: 200
+
+snapcrack_ntfy_enabled: false
+snapcrack_ntfy_domain: ""
+snapcrack_ntfy_port: 8088
+
+# nginx site (/etc/nginx/sites-available/snapcrack.conf + link in sites-enabled)
+snapcrack_manage_nginx: true
+snapcrack_nginx_sites_available: /etc/nginx/sites-available
+snapcrack_nginx_sites_enabled: /etc/nginx/sites-enabled
+snapcrack_nginx_reload_command: systemctl reload nginx
+snapcrack_nginx_access_log: false
+# Also listen on IPv6 ([::]:80 / [::]:443).
+snapcrack_nginx_ipv6: true
+
+# Certificates: you run certbot yourself (HTTP or DNS challenge, e.g. --dns-cloudflare).
+# The role only looks for <live dir>/<cert name>/fullchain.pem and privkey.pem and switches
+# HTTPS on once they exist. The cert name is the directory certbot created; by default the
+# first domain of the certificate. Set it if you use one certificate for several domains
+# or a wildcard certificate.
+snapcrack_letsencrypt_live: /etc/letsencrypt/live
+snapcrack_cert_name: "{{ snapcrack_domain }}"
+snapcrack_ntfy_cert_name: "{{ snapcrack_ntfy_domain }}"
+
+# Only for HTTP challenges (certbot --webroot): directory nginx serves
+# /.well-known/acme-challenge/ from. Leave empty for DNS challenges.
+snapcrack_acme_webroot: ""
+
+# Reload nginx after certbot renewed any certificate (script in renewal-hooks/deploy).
+snapcrack_certbot_reload_hook: true

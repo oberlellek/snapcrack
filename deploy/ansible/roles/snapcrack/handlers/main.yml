@@ -1,0 +1,3 @@
+- name: Reload nginx
+  ansible.builtin.shell: "nginx -t && {{ snapcrack_nginx_reload_command }}"
+  changed_when: true
