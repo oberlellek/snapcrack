@@ -62,7 +62,7 @@ jobs:
       - name: Test nginx part of the role
         working-directory: deploy/ansible
         run: |
-          sudo apt-get install -y -qq nginx > /dev/null
+          sudo apt-get install -y -qq nginx fail2ban > /dev/null
           mkdir -p /tmp/roletest/group_vars
           printf '[snapcrack]\nlocalhost ansible_connection=local ansible_python_interpreter=/usr/bin/python3\n' > /tmp/roletest/inventory.ini
           cat > /tmp/roletest/group_vars/snapcrack.yml <<'VARS'
@@ -95,3 +95,16 @@ jobs:
           ansible-playbook -i /tmp/roletest/inventory.ini snapcrack.yml --tags nginx | tee /tmp/second-run.txt
           grep -q 'changed=0' /tmp/second-run.txt
           curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: snap.example.org' http://127.0.0.1/ | grep -q 301
+
+          # Only /v1/ reaches the app; everything else is a 404 from nginx, logged for fail2ban.
+          sudo fail2ban-client -t
+          test -f /etc/fail2ban/jail.d/snapcrack.conf
+          for path in /.env /wp-login.php /; do
+            code=$(curl -sk -o /dev/null -w '%{http_code}' --resolve snap.example.org:443:127.0.0.1 "https://snap.example.org$path")
+            test "$code" = 404
+          done
+          code=$(curl -sk -o /dev/null -w '%{http_code}' --resolve snap.example.org:443:127.0.0.1 https://snap.example.org/v1/info)
+          test "$code" = 502   # proxied to the (not running) app, not answered by nginx
+          sudo fail2ban-regex /var/log/nginx/snapcrack-junk.log /etc/fail2ban/filter.d/snapcrack-junk.conf | tee /tmp/f2b.txt
+          grep -q 'Lines: 3 lines, 0 ignored, 3 matched' /tmp/f2b.txt
+          sudo fail2ban-client status snapcrack-junk

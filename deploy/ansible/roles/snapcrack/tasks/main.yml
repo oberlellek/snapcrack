@@ -158,3 +158,54 @@
       loop_control:
         label: "{{ item.item.domain }}"
       when: not item.stat.exists
+
+# --- fail2ban (optional) ---
+
+- name: Ban scanners with fail2ban
+  tags: [nginx, fail2ban]
+  when: snapcrack_manage_nginx | bool and snapcrack_fail2ban | bool
+  block:
+    - name: Look for fail2ban
+      ansible.builtin.stat:
+        path: /etc/fail2ban/jail.d
+      register: snapcrack_fail2ban_dir
+
+    - name: Create the junk log so the jail can start before the first request
+      ansible.builtin.copy:
+        dest: "{{ snapcrack_nginx_junk_log }}"
+        content: ""
+        force: false
+        owner: www-data
+        group: adm
+        mode: "0640"
+      when: snapcrack_fail2ban_dir.stat.isdir | default(false)
+
+    - name: fail2ban filter (every line of the junk log is a hit)
+      ansible.builtin.copy:
+        dest: /etc/fail2ban/filter.d/snapcrack-junk.conf
+        mode: "0644"
+        content: |
+          # Managed by Ansible (snapcrack).
+          [Definition]
+          # fail2ban cuts the timestamp out of the line before matching, leaving "[]".
+          failregex = ^<HOST> \S+ \S+ \[\] "[^"]*" \d{3}
+          ignoreregex =
+      when: snapcrack_fail2ban_dir.stat.isdir | default(false)
+      notify: Reload fail2ban
+
+    - name: fail2ban jail
+      ansible.builtin.copy:
+        dest: /etc/fail2ban/jail.d/snapcrack.conf
+        mode: "0644"
+        content: |
+          # Managed by Ansible (snapcrack).
+          [snapcrack-junk]
+          enabled = true
+          port = http,https
+          filter = snapcrack-junk
+          logpath = {{ snapcrack_nginx_junk_log }}
+          maxretry = {{ snapcrack_fail2ban_maxretry }}
+          findtime = {{ snapcrack_fail2ban_findtime }}
+          bantime = {{ snapcrack_fail2ban_bantime }}
+      when: snapcrack_fail2ban_dir.stat.isdir | default(false)
+      notify: Reload fail2ban

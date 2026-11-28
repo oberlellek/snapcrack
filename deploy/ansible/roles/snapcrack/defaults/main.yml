@@ -18,6 +18,15 @@ snapcrack_nginx_reload_command: systemctl reload-or-restart nginx
 snapcrack_nginx_access_log: false
 # Also listen on IPv6 ([::]:80 / [::]:443).
 snapcrack_nginx_ipv6: true
+# nginx answers everything outside /v1/ itself with 404 and logs only those requests here.
+snapcrack_nginx_junk_log: /var/log/nginx/snapcrack-junk.log
+
+# fail2ban jail that bans IPs hammering non-API paths (only if fail2ban is installed).
+snapcrack_fail2ban: true
+snapcrack_fail2ban_maxretry: 20
+snapcrack_fail2ban_findtime: 60
+snapcrack_fail2ban_bantime: 3600
+snapcrack_fail2ban_reload_command: systemctl reload-or-restart fail2ban
 
 # Certificates: you run certbot yourself (HTTP or DNS challenge, e.g. --dns-cloudflare).
 # The role only looks for <live dir>/<cert name>/fullchain.pem and privkey.pem and switches

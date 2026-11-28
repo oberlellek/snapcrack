@@ -52,7 +52,8 @@ server {
 {{ tls(snapcrack_domain) }}
     client_max_body_size {{ snapcrack_max_blob_mb + 16 }}m;
 
-    location / {
+    # The app only ever talks to /v1/...
+    location /v1/ {
         proxy_pass http://127.0.0.1:{{ snapcrack_port }};
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -72,6 +73,13 @@ server {
         proxy_buffering off;
         proxy_cache off;
         proxy_read_timeout 1h;
+    }
+
+    # Everything else is scanners and stray browsers: answered here, never reaches the app.
+    # Only these requests are logged (normal app traffic is not), for fail2ban.
+    location / {
+        access_log {{ snapcrack_nginx_junk_log }};
+        return 404;
     }
 }
 {% endif %}

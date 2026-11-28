@@ -86,6 +86,23 @@ ansible-playbook -i inventory.ini snapcrack.yml --check --diff
 
 Updates: Repo aktualisieren und das Playbook erneut ausführen.
 
+### Scanner und fail2ban
+
+Sobald es ein Zertifikat gibt, steht die Subdomain in den öffentlichen Certificate-Transparency-Logs, und Bots probieren
+massenhaft Pfade wie `/.env` oder `/wp-login.php` aus. Das ist harmlos, denn die API verlangt Token bzw. Einladungscode.
+Trotzdem hält die nginx-Site das fern:
+
+* Nur `/v1/…` wird an den Server weitergereicht. Alles andere beantwortet nginx selbst mit 404.
+* Genau diese Anfragen, und nur diese, landen in `/var/log/nginx/snapcrack-junk.log`. Normaler App-Verkehr wird nicht geloggt.
+* Ist fail2ban installiert, legt die Rolle die Jail `snapcrack-junk` an: 20 solcher Anfragen in 60 s bedeuten 1 h Sperre.
+  Einstellbar über `snapcrack_fail2ban_maxretry`, `_findtime`, `_bantime`, abschaltbar mit `snapcrack_fail2ban: false`.
+
+Status ansehen:
+
+```bash
+sudo fail2ban-client status snapcrack-junk
+```
+
 ## Push-Benachrichtigungen (ntfy / UnifiedPush)
 
 Die App weckt sich über [UnifiedPush](https://unifiedpush.org) auf. Dafür braucht jedes Handy eine „Verteiler“-App, am einfachsten **ntfy** (F-Droid oder Play Store).
