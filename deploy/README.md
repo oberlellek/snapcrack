@@ -94,13 +94,22 @@ Trotzdem hält die nginx-Site das fern:
 
 * Nur `/v1/…` wird an den Server weitergereicht. Alles andere beantwortet nginx selbst mit 404.
 * Genau diese Anfragen, und nur diese, landen in `/var/log/nginx/snapcrack-junk.log`. Normaler App-Verkehr wird nicht geloggt.
-* Ist fail2ban installiert, legt die Rolle die Jail `snapcrack-junk` an: 20 solcher Anfragen in 60 s bedeuten 1 h Sperre.
-  Einstellbar über `snapcrack_fail2ban_maxretry`, `_findtime`, `_bantime`, abschaltbar mit `snapcrack_fail2ban: false`.
+* Beim eigenen ntfy ist fast jeder Pfad ein gültiges Topic. Dort landen deshalb nur Anfragen, die ntfy ablehnt (400/401/403/404),
+  in `/var/log/nginx/snapcrack-ntfy-junk.log`.
+* Ist fail2ban installiert, legt die Rolle die Jails `snapcrack-junk` und (mit ntfy) `snapcrack-ntfy-junk` an:
+  20 solcher Anfragen in 60 s bedeuten 1 h Sperre. Einstellbar über `snapcrack_fail2ban_maxretry`, `_findtime`, `_bantime`,
+  abschaltbar mit `snapcrack_fail2ban: false`.
+* Loopback und private Netze werden nie gesperrt (`snapcrack_fail2ban_ignoreip`). Der Snapcrack-Container schickt seine
+  Pushes aus dem Docker-Netz an deinen ntfy und darf sich nicht selbst aussperren.
 
 Status ansehen:
 
 ```bash
 sudo fail2ban-client status snapcrack-junk
+```
+
+```bash
+sudo fail2ban-client status snapcrack-ntfy-junk
 ```
 
 ## Push-Benachrichtigungen (ntfy / UnifiedPush)

@@ -20,6 +20,8 @@ snapcrack_nginx_access_log: false
 snapcrack_nginx_ipv6: true
 # nginx answers everything outside /v1/ itself with 404 and logs only those requests here.
 snapcrack_nginx_junk_log: /var/log/nginx/snapcrack-junk.log
+# Same for the ntfy domain: requests ntfy rejects (400/401/403/404) are logged here.
+snapcrack_ntfy_junk_log: /var/log/nginx/snapcrack-ntfy-junk.log
 
 # fail2ban jail that bans IPs hammering non-API paths (only if fail2ban is installed).
 snapcrack_fail2ban: true
@@ -27,6 +29,9 @@ snapcrack_fail2ban_maxretry: 20
 snapcrack_fail2ban_findtime: 60
 snapcrack_fail2ban_bantime: 3600
 snapcrack_fail2ban_reload_command: systemctl reload-or-restart fail2ban
+# Never banned: loopback and private networks. The Snapcrack container pushes to your own ntfy
+# from a Docker network address, and must never lock itself out.
+snapcrack_fail2ban_ignoreip: "127.0.0.1/8 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7"
 
 # Certificates: you run certbot yourself (HTTP or DNS challenge, e.g. --dns-cloudflare).
 # The role only looks for <live dir>/<cert name>/fullchain.pem and privkey.pem and switches

@@ -108,3 +108,15 @@ jobs:
           sudo fail2ban-regex /var/log/nginx/snapcrack-junk.log /etc/fail2ban/filter.d/snapcrack-junk.conf | tee /tmp/f2b.txt
           grep -q 'Lines: 3 lines, 0 ignored, 3 matched' /tmp/f2b.txt
           sudo fail2ban-client status snapcrack-junk
+
+          # ntfy vhost: only requests ntfy rejects are logged (fake ntfy: 200 for a topic, 404 otherwise).
+          mkdir -p /tmp/fakentfy && echo ok > /tmp/fakentfy/upAbC123
+          (cd /tmp/fakentfy && python3 -m http.server 8088 --bind 127.0.0.1 > /dev/null 2>&1 &)
+          sleep 1
+          ntfy() { curl -sk -o /dev/null -w '%{http_code}' --resolve push.example.org:443:127.0.0.1 "https://push.example.org$1"; }
+          test "$(ntfy /upAbC123)" = 200
+          test "$(ntfy /.env)" = 404
+          test "$(ntfy /wp-login.php)" = 404
+          sudo fail2ban-regex /var/log/nginx/snapcrack-ntfy-junk.log /etc/fail2ban/filter.d/snapcrack-junk.conf | tee /tmp/f2b-ntfy.txt
+          grep -q 'Lines: 2 lines, 0 ignored, 2 matched' /tmp/f2b-ntfy.txt
+          sudo fail2ban-client status snapcrack-ntfy-junk

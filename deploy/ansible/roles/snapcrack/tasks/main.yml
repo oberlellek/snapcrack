@@ -170,14 +170,15 @@
         path: /etc/fail2ban/jail.d
       register: snapcrack_fail2ban_dir
 
-    - name: Create the junk log so the jail can start before the first request
+    - name: Create the junk logs so the jails can start before the first request
       ansible.builtin.copy:
-        dest: "{{ snapcrack_nginx_junk_log }}"
+        dest: "{{ item }}"
         content: ""
         force: false
         owner: www-data
         group: adm
         mode: "0640"
+      loop: "{{ [snapcrack_nginx_junk_log] + ([snapcrack_ntfy_junk_log] if snapcrack_ntfy_enabled | bool else []) }}"
       when: snapcrack_fail2ban_dir.stat.isdir | default(false)
 
     - name: fail2ban filter (every line of the junk log is a hit)
@@ -207,5 +208,18 @@
           maxretry = {{ snapcrack_fail2ban_maxretry }}
           findtime = {{ snapcrack_fail2ban_findtime }}
           bantime = {{ snapcrack_fail2ban_bantime }}
+          ignoreip = {{ snapcrack_fail2ban_ignoreip }}
+          {% if snapcrack_ntfy_enabled | bool %}
+
+          [snapcrack-ntfy-junk]
+          enabled = true
+          port = http,https
+          filter = snapcrack-junk
+          logpath = {{ snapcrack_ntfy_junk_log }}
+          maxretry = {{ snapcrack_fail2ban_maxretry }}
+          findtime = {{ snapcrack_fail2ban_findtime }}
+          bantime = {{ snapcrack_fail2ban_bantime }}
+          ignoreip = {{ snapcrack_fail2ban_ignoreip }}
+          {% endif %}
       when: snapcrack_fail2ban_dir.stat.isdir | default(false)
       notify: Reload fail2ban

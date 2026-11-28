@@ -88,11 +88,20 @@ server {
 # --- ntfy (UnifiedPush) ---
 {{ http_server(snapcrack_ntfy_domain) }}
 {% if tls_ready[snapcrack_ntfy_domain] %}
+# Almost any path is a valid ntfy topic, so junk is recognised by ntfy's answer instead:
+# only requests it rejects (400/401/403/404, e.g. /.env or /wp-login.php) are logged, for fail2ban.
+map $status $snapcrack_ntfy_junk {
+    ~^(400|401|403|404)$ 1;
+    default 0;
+}
+
 server {
 {{ tls(snapcrack_ntfy_domain) }}
     client_max_body_size 1m;
 
     location / {
+        # Location level, so it is not cancelled by "access_log off" on the server level.
+        access_log {{ snapcrack_ntfy_junk_log }} combined if=$snapcrack_ntfy_junk;
         proxy_pass http://127.0.0.1:{{ snapcrack_ntfy_port }};
         proxy_http_version 1.1;
         proxy_set_header Host $host;
