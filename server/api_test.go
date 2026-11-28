@@ -473,3 +473,51 @@ func TestConfigRequiresInvite(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPushRetriesOnceWhenRateLimited(t *testing.T) {
+	var mu sync.Mutex
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		if n == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			w.Write([]byte(`{"code":42901,"http":429,"error":"limit reached: too many requests"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	var logs bytes.Buffer
+	p := NewPusher(true, true, slog.New(slog.NewTextHandler(&logs, nil)))
+	p.Notify("user", srv.URL+"/upSecretTopic", "inbox")
+	p.Wait()
+	if calls != 2 {
+		t.Fatalf("calls = %d, want 2 (one retry)", calls)
+	}
+	if strings.Contains(logs.String(), "push failed") {
+		t.Fatalf("retry should have succeeded: %s", logs.String())
+	}
+}
+
+func TestPushFailureLogsHostAndReasonButNotTopic(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(`{"code":40301,"http":403,"error":"forbidden"}`))
+	}))
+	defer srv.Close()
+	var logs bytes.Buffer
+	p := NewPusher(true, true, slog.New(slog.NewTextHandler(&logs, nil)))
+	p.Notify("user", srv.URL+"/upSecretTopic", "inbox")
+	p.Wait()
+	out := logs.String()
+	if !strings.Contains(out, "push failed") || !strings.Contains(out, "forbidden") || !strings.Contains(out, "127.0.0.1") {
+		t.Fatalf("log should name host and reason: %s", out)
+	}
+	if strings.Contains(out, "upSecretTopic") {
+		t.Fatalf("log must not contain the topic: %s", out)
+	}
+}

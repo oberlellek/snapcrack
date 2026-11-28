@@ -123,6 +123,9 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
+		if r.URL.Path == "/healthz" && rec.status == http.StatusOK {
+			return // Docker's health check every 30 s is just noise
+		}
 		pattern := r.Pattern
 		if pattern == "" {
 			pattern = r.Method + " (unmatched)"

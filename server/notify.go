@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -144,20 +146,52 @@ func (p *Pusher) Notify(userID, endpoint, kind string) {
 		defer p.wg.Done()
 		p.sem <- struct{}{}
 		defer func() { <-p.sem }()
-		if err := p.send(endpoint, kind); err != nil {
-			if errors.Is(err, errEndpointGone) {
-				p.log.Info("push endpoint gone, removing it")
-				if p.onGone != nil {
-					p.onGone(userID, endpoint)
-				}
-				return
+		host := endpointHost(endpoint)
+		err := p.send(endpoint, kind)
+		// Rate limited (e.g. ntfy answering 429): wait as asked (max 30 s) and try once more.
+		var pe *pushError
+		if errors.As(err, &pe) && pe.status == http.StatusTooManyRequests {
+			time.Sleep(min(pe.retryAfter, 30*time.Second))
+			err = p.send(endpoint, kind)
+		}
+		switch {
+		case err == nil:
+		case errors.Is(err, errEndpointGone):
+			p.log.Info("push endpoint gone, removing it", "host", host)
+			if p.onGone != nil {
+				p.onGone(userID, endpoint)
 			}
-			p.log.Warn("push failed", "err", err)
+		default:
+			// Only the host is logged: the rest of the endpoint URL is the device's secret topic.
+			p.log.Warn("push failed", "host", host, "err", err)
 		}
 	}()
 }
 
 var errEndpointGone = errors.New("endpoint gone")
+
+// pushError is a non-success answer from the push server, with its explanation.
+type pushError struct {
+	status     int
+	retryAfter time.Duration
+	detail     string
+}
+
+func (e *pushError) Error() string {
+	if e.detail == "" {
+		return fmt.Sprintf("push endpoint answered %d", e.status)
+	}
+	return fmt.Sprintf("push endpoint answered %d: %s", e.status, e.detail)
+}
+
+func endpointHost(endpoint string) string {
+	if u, err := url.Parse(endpoint); err == nil {
+		return u.Host
+	}
+	return "?"
+}
+
+const defaultRetryDelay = 5 * time.Second
 
 func (p *Pusher) send(endpoint, kind string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -174,12 +208,19 @@ func (p *Pusher) send(endpoint, kind string) error {
 	if err != nil {
 		return err
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
 		return errEndpointGone
 	case resp.StatusCode >= 300:
-		return fmt.Errorf("push endpoint answered %d", resp.StatusCode)
+		// ntfy explains errors in a short JSON body, e.g. which limit was hit.
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+		detail := strings.Join(strings.Fields(string(body)), " ")
+		retry := defaultRetryDelay
+		if secs, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && secs >= 0 {
+			retry = time.Duration(secs) * time.Second
+		}
+		return &pushError{status: resp.StatusCode, retryAfter: retry, detail: detail}
 	}
 	return nil
 }
