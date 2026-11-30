@@ -86,6 +86,11 @@ user_ips_max_age: {{ snapcrack_matrix_retention_days }}d
 max_upload_size: {{ snapcrack_matrix_max_upload_mb }}M
 dynamic_thumbnails: false
 
+# A snap to many friends is one message per friend, plus receipts: allow short bursts.
+rc_message:
+  per_second: 2
+  burst_count: 30
+
 # --- Push (UnifiedPush through the own ntfy) ---
 push:
   # Pushes only say "something happened"; content and sender names never leave the server.

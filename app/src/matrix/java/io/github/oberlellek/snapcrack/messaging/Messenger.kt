@@ -49,6 +49,8 @@ import org.matrix.rustcomponents.sdk.PusherKind
 import org.matrix.rustcomponents.sdk.RecoveryState
 import org.matrix.rustcomponents.sdk.RecoveryStateListener
 import org.matrix.rustcomponents.sdk.Room
+import org.matrix.rustcomponents.sdk.RoomInfo
+import org.matrix.rustcomponents.sdk.RoomInfoListener
 import org.matrix.rustcomponents.sdk.RoomListEntriesDynamicFilterKind
 import org.matrix.rustcomponents.sdk.RoomListEntriesListener
 import org.matrix.rustcomponents.sdk.RoomListEntriesUpdate
@@ -143,6 +145,9 @@ class Messenger(
     private val watchers = ConcurrentHashMap<String, RoomWatcher>()
     /** Friend user ID -> their direct-message room. */
     private val peerRooms = ConcurrentHashMap<String, String>()
+    @Volatile private var subscribedRooms: Set<String> = emptySet()
+    /** Room ID -> listener for changes of that room (e.g. the friend joined or left). */
+    private val roomInfoHandles = ConcurrentHashMap<String, TaskHandle>()
 
     private val clientMutex = Mutex()
     private val syncMutex = Mutex()
@@ -349,6 +354,9 @@ class Messenger(
         }
         watchers.values.forEach { it.stop() }
         watchers.clear()
+        roomInfoHandles.values.forEach { runCatching { it.cancel() } }
+        roomInfoHandles.clear()
+        subscribedRooms = emptySet()
         peerRooms.clear()
         retries.clear()
         roomList = null
@@ -494,7 +502,7 @@ class Messenger(
     private suspend fun ensureSyncService(): SyncService? = clientMutex.withLock {
         syncService?.let { return it }
         val c = client ?: return null
-        val service = c.syncService().withOfflineMode().finish()
+        val service = c.syncService().withOfflineMode().withRoomListTimelineLimit(20u).finish()
         val rooms = service.roomListService()
         synchronized(handles) {
             handles += rooms.state(object : RoomListServiceStateListener {
@@ -541,6 +549,9 @@ class Messenger(
                 service.start()
                 withTimeoutOrNull(20_000) { roomListState.first { it == RoomListServiceState.RUNNING } }
                 reconcile()
+                // Timelines open asynchronously; wait for them before deciding that nothing came in.
+                withTimeoutOrNull(15_000) { watchers.values.toList().forEach { it.ready.await() } }
+                watchers.values.forEach { it.catchUp() }
                 flushPending()
                 waitUntilQuiet()
             } finally {
@@ -592,7 +603,9 @@ class Messenger(
     private data class Other(val userId: String, val membership: MembershipState)
 
     private suspend fun otherMember(room: Room, me: String): Other? {
-        val members = runCatching { room.membersNoSync() }.getOrNull() ?: room.members()
+        // members() loads the full list from the server once (sliding sync only sends some members),
+        // later calls are answered locally; offline, use what is stored.
+        val members = runCatching { room.members() }.getOrNull() ?: room.membersNoSync()
         val list = buildList {
             while (true) {
                 val chunk = members.nextChunk(50u) ?: break
@@ -614,7 +627,9 @@ class Messenger(
         val incoming = mutableListOf<FriendRequestJson>()
         val outgoing = mutableListOf<FriendRequestJson>()
         val friendRooms = mutableMapOf<String, Room>()
-        for (room in c.rooms()) {
+        val rooms = c.rooms()
+        for (room in rooms) {
+            watchRoomInfo(room)
             when (room.membership()) {
                 Membership.INVITED -> {
                     val inviter = runCatching { room.inviter() }.getOrNull()?.userId ?: continue
@@ -662,8 +677,26 @@ class Messenger(
         watchers.keys.filter { it !in active }.forEach { watchers.remove(it)?.stop() }
         peerRooms.entries.removeIf { it.value !in active }
 
+        // Full timelines (not just the latest event) for all friends' rooms.
+        if (active != subscribedRooms) {
+            syncService?.roomListService()?.let { service ->
+                runCatching { service.setRoomSubscriptions(active.toList()) }.onSuccess { subscribedRooms = active }
+            }
+        }
+        val known = rooms.map { it.id() }.toSet()
+        roomInfoHandles.keys.filter { it !in known }.forEach { roomInfoHandles.remove(it)?.cancel() }
+
         _requests.value = FriendsResponse(friends = emptyList(), incoming = incoming, outgoing = outgoing)
         changed()
+    }
+
+    /** Membership changes of the other person (accepted, left) show up as room info updates. */
+    private fun watchRoomInfo(room: Room) {
+        val id = room.id()
+        if (roomInfoHandles.containsKey(id)) return
+        roomInfoHandles[id] = room.subscribeToRoomInfoUpdates(object : RoomInfoListener {
+            override fun call(roomInfo: RoomInfo) = scheduleReconcile()
+        })
     }
 
     private fun request(roomId: String, userId: String) = FriendRequestJson(
@@ -979,6 +1012,8 @@ class Messenger(
 
     /** Follows the timeline of one friend's room and turns new events into chat items. */
     private inner class RoomWatcher(val roomId: String, val peerId: String, val room: Room) {
+        /** Completed once the timeline is open and its current items were handed over. */
+        val ready = CompletableDeferred<Unit>()
         @Volatile private var timeline: Timeline? = null
         @Volatile private var handle: TaskHandle? = null
         @Volatile private var stopped = false
@@ -999,13 +1034,21 @@ class Messenger(
                     }
                 })
                 // Catch up with what arrived while this device was offline for a long time.
-                runCatching { t.paginateBackwards(50u) }
+                catchUp()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Timeline for $roomId failed", e)
                 watchers.remove(roomId, this)
+            } finally {
+                ready.complete(Unit)
             }
+        }
+
+        /** Fills a gap before the newest events (after a long time offline, many messages at once). */
+        suspend fun catchUp() {
+            val t = timeline ?: return
+            runCatching { t.paginateBackwards(30u) }.onFailure { if (it is CancellationException) throw it }
         }
 
         fun stop() {
