@@ -5,6 +5,8 @@ import android.app.Application
 import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
+import androidx.annotation.RequiresApi
+import androidx.core.content.edit
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -69,12 +71,15 @@ object CrashLog {
     private const val EXIT_PREFS = "crash"
     private const val LAST_EXIT = "last_exit_seen"
 
-    private fun newExitReports(context: Context): String? {
-        if (Build.VERSION.SDK_INT < 30) return null
+    private fun newExitReports(context: Context): String? =
+        if (Build.VERSION.SDK_INT >= 30) newExitReportsApi30(context) else null
+
+    @RequiresApi(30)
+    private fun newExitReportsApi30(context: Context): String? {
         val prefs = context.getSharedPreferences(EXIT_PREFS, Context.MODE_PRIVATE)
         val seen = prefs.getLong(LAST_EXIT, 0)
         val exits = exitReasons(context).filter { it.timestamp > seen }
-        exits.maxOfOrNull { it.timestamp }?.let { newest -> prefs.edit().putLong(LAST_EXIT, newest).apply() }
+        exits.maxOfOrNull { it.timestamp }?.let { newest -> prefs.edit { putLong(LAST_EXIT, newest) } }
         if (seen == 0L) return null // first start with this check: older history is not news
         val crashes = exits.filter {
             it.reason == ApplicationExitInfo.REASON_CRASH_NATIVE || it.reason == ApplicationExitInfo.REASON_ANR ||
@@ -91,16 +96,18 @@ object CrashLog {
         }
     }
 
+    @RequiresApi(30)
     private fun exitReasons(context: Context): List<ApplicationExitInfo> =
-        if (Build.VERSION.SDK_INT < 30) emptyList() else runCatching {
+        runCatching {
             (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager)
                 .getHistoricalProcessExitReasons(null, 0, 10)
         }.getOrDefault(emptyList())
 
     /** The last few times the app ended, for the diagnostics report. */
     fun recentExits(context: Context): String =
-        if (Build.VERSION.SDK_INT < 30) "" else exitReasons(context).take(5).joinToString("\n") { describe(it, withTrace = false) }
+        if (Build.VERSION.SDK_INT >= 30) exitReasons(context).take(5).joinToString("\n") { describe(it, withTrace = false) } else ""
 
+    @RequiresApi(30)
     private fun describe(exit: ApplicationExitInfo, withTrace: Boolean): String {
         val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(Date(exit.timestamp))
         val reason = when (exit.reason) {
