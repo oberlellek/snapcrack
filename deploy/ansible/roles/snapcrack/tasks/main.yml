@@ -94,6 +94,11 @@
       ansible.builtin.command:
         cmd: docker compose up --detach --build --remove-orphans --quiet-pull
         chdir: "{{ snapcrack_dir }}"
+      environment:
+        # Reproducible image: rebuilding unchanged sources gives the same image ID, so the
+        # server container is not recreated on every run (no build attestations, fixed date).
+        BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
+        SOURCE_DATE_EPOCH: "0"
       register: compose_up
       changed_when: false
 
