@@ -129,6 +129,8 @@ class Messenger(
     data class Security(
         val device: VerificationState = VerificationState.UNKNOWN,
         val recovery: RecoveryState = RecoveryState.UNKNOWN,
+        /** The account has no cross-signing identity at all (nothing can be confirmed or verified). */
+        val identityMissing: Boolean = false,
     )
 
     private val _security = MutableStateFlow(Security())
@@ -302,7 +304,7 @@ class Messenger(
         startSync()
         // Cross-signing and key backup are set up in the background; wait so the UI shows the right state.
         withTimeoutOrNull(30_000) { client?.encryption()?.waitForE2eeInitializationTasks() }
-        client?.let { createIdentityIfMissing(it, username, password) }
+        client?.let { createIdentityIfMissing(it, password) }
         refreshSecurity()
         registerPusher()
     }
@@ -340,49 +342,63 @@ class Messenger(
         repeat(30) {
             if (client !== c) return
             withTimeoutOrNull(20_000) { runCatching { c.encryption().waitForE2eeInitializationTasks() } }
-            createIdentityIfMissing(c)
+            if (identityOnServer(c) == false) {
+                // Cannot be repaired without the password; the settings offer it.
+                AppLog.w(TAG, "The account has no cross-signing identity")
+                _security.value = _security.value.copy(identityMissing = true)
+            }
             if (ensureVerifier() != null) return
             delay(5_000)
         }
     }
 
+    /** Does the account have a cross-signing identity on the server? null if that is unknown (offline). */
+    private suspend fun identityOnServer(c: Client): Boolean? = try {
+        rest().hasCrossSigningIdentity(c.userId())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        AppLog.w(TAG, "Could not check the cross-signing identity", e)
+        null
+    }
+
     /**
-     * An account without a cross-signing identity can neither confirm devices nor verify friends
-     * (the SDK refuses). The SDK normally creates it with the first device; if that failed (e.g.
-     * the first login broke off), create it here. Only when the server confirms the account has
-     * none: replacing an existing identity would cut off the account's other devices. [password]
-     * is only known right after login, in case the server asks for it again.
+     * Right after login: the SDK creates the account's cross-signing identity itself with the
+     * first device. Wait for it to arrive on the server; only if it never does (seen once: the
+     * first login broke off), create it with the password. Never touches an existing identity.
      */
-    private suspend fun createIdentityIfMissing(c: Client, username: String? = null, password: String? = null) = identityMutex.withLock {
-        val hasIdentity = try {
-            rest().hasCrossSigningIdentity(c.userId())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AppLog.w(TAG, "Could not check the cross-signing identity", e)
-            return@withLock
-        }
-        if (hasIdentity) return@withLock
-        AppLog.i(TAG, "The account has no cross-signing identity yet, creating it")
-        try {
-            val handle = c.encryption().resetIdentity()
-            if (handle == null) {
-                AppLog.i(TAG, "Cross-signing identity created")
-            } else if (username != null && password != null) {
-                // The server asks for the password again (user-interactive auth) to publish the keys.
-                val session = (handle.authType() as? CrossSigningResetAuthType.Uiaa)?.info?.session.orEmpty()
-                handle.reset(AuthData.Password(AuthDataPasswordDetails(identifier = username.trim().lowercase(), password = password, session = session)))
-                AppLog.i(TAG, "Cross-signing identity created (with password)")
-            } else {
-                AppLog.w(TAG, "Creating the identity needs the password (${handle.authType()}); log in again")
-                runCatching { handle.cancel() }
+    private suspend fun createIdentityIfMissing(c: Client, password: String) = identityMutex.withLock {
+        repeat(15) {
+            when (identityOnServer(c)) {
+                true -> return@withLock
+                null -> return@withLock // unknown: do nothing rather than risk replacing it
+                false -> delay(2_000)
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AppLog.w(TAG, "Could not create the cross-signing identity", e)
         }
+        AppLog.i(TAG, "The account still has no cross-signing identity, creating it")
+        runCatching { resetIdentityLocked(c, password) }.onFailure { AppLog.w(TAG, "Could not create the cross-signing identity", it) }
         refreshSecurity()
+    }
+
+    /**
+     * Creates a new cross-signing identity for the account (the first one, or a replacement when
+     * no confirmed device and no recovery key is left). The account's other devices have to be
+     * confirmed again afterwards, and friends see that the identity changed.
+     */
+    suspend fun resetIdentity(password: String): Result<Unit> = attempt {
+        val c = client ?: error("Nicht angemeldet")
+        identityMutex.withLock { resetIdentityLocked(c, password) }
+        _security.value = _security.value.copy(identityMissing = false)
+        refreshSecurity()
+        scheduleReconcile()
+    }
+
+    private suspend fun resetIdentityLocked(c: Client, password: String) {
+        val handle = c.encryption().resetIdentity() ?: return // done without asking for the password
+        // The server wants the password again (user-interactive auth) to accept the new keys.
+        val session = (handle.authType() as? CrossSigningResetAuthType.Uiaa)?.info?.session.orEmpty()
+        handle.reset(AuthData.Password(AuthDataPasswordDetails(identifier = c.userId(), password = password, session = session)))
+        AppLog.i(TAG, "Cross-signing identity created")
     }
 
     private suspend fun ensureVerifier(): MatrixVerification? {
@@ -402,7 +418,7 @@ class Messenger(
 
     private fun refreshSecurity() {
         val encryption = client?.encryption() ?: return
-        _security.value = Security(encryption.verificationState(), encryption.recoveryState())
+        _security.value = _security.value.copy(device = encryption.verificationState(), recovery = encryption.recoveryState())
     }
 
     /** Logs this device out. Other devices of the account keep working. */

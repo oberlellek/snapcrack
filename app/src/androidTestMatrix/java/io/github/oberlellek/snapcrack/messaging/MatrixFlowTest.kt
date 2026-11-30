@@ -181,6 +181,11 @@ class MatrixFlowTest {
         val devices = anna.devices().getOrThrow()
         assertEquals(3, devices.size)
 
+        // Ben lost all his devices and resets his identity (with his password): Anna, who had
+        // verified him, sees that his identity changed.
+        ben.resetIdentity(password).getOrThrow()
+        until("Anna notices Ben's new identity") { anna.refreshFriends(); anna.db.friend(benId)?.keyChanged == true }
+
         // Unfriending deletes the chat everywhere.
         ben.removeFriend(annaId).getOrThrow()
         assertTrue(ben.db.items(annaId).isEmpty())

@@ -56,6 +56,7 @@ fun SettingsScreen(messenger: Messenger, onBack: () -> Unit, onAccountDeleted: (
     var confirmLogout by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmNewKey by remember { mutableStateOf(false) }
+    var resetIdentity by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refresh++ }
     LaunchedEffect(refresh, account) {
@@ -81,11 +82,25 @@ fun SettingsScreen(messenger: Messenger, onBack: () -> Unit, onAccountDeleted: (
                     VerificationState.UNKNOWN -> "wird geprüft …"
                 },
             )
-            if (security.device == VerificationState.UNVERIFIED) {
+            if (security.identityMissing) {
+                Text(
+                    "Deinem Konto fehlt die Schlüssel-Identität, die Geräte und Freunde bestätigt. Richte sie ein, " +
+                        "sonst funktioniert der Emoji-Vergleich nicht.",
+                    color = Color(0xFFFFB74D),
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+                OutlinedButton(onClick = { resetIdentity = true }, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    Text("Identität einrichten")
+                }
+            } else if (security.device == VerificationState.UNVERIFIED) {
                 OutlinedButton(onClick = { messenger.verifyThisDevice() }, modifier = Modifier.padding(horizontal = 16.dp)) {
                     Text("Mit anderem Gerät bestätigen")
                 }
                 TextButton(onClick = { keyInput = true }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Mit Wiederherstellungsschlüssel") }
+                TextButton(onClick = { resetIdentity = true }, modifier = Modifier.padding(horizontal = 8.dp)) {
+                    Text("Kein Gerät und kein Schlüssel mehr? Identität zurücksetzen", color = Color(0xFFFFB74D))
+                }
             }
 
             SectionTitle("Wiederherstellung")
@@ -196,6 +211,32 @@ fun SettingsScreen(messenger: Messenger, onBack: () -> Unit, onAccountDeleted: (
             },
             dismissButton = { TextButton(onClick = { confirmNewKey = false }) { Text("Abbrechen") } },
         )
+    }
+
+    if (resetIdentity) {
+        PasswordDialog(
+            title = if (security.identityMissing) "Identität einrichten" else "Identität zurücksetzen?",
+            text = if (security.identityMissing) {
+                "Bitte gib dein Passwort ein. Danach bekommst du einen neuen Wiederherstellungsschlüssel."
+            } else {
+                "Nur, wenn du kein bestätigtes Gerät und keinen Wiederherstellungsschlüssel mehr hast. Deine anderen " +
+                    "Geräte musst du danach neu bestätigen, und deine Freunde sehen, dass sich deine Identität geändert " +
+                    "hat (sie sollten Emojis neu vergleichen). Ältere verschlüsselte Nachrichten sind auf diesem Gerät " +
+                    "eventuell nicht mehr lesbar."
+            },
+            action = if (security.identityMissing) "Einrichten" else "Zurücksetzen",
+            onDismiss = { resetIdentity = false },
+        ) { password ->
+            messenger.resetIdentity(password).fold(
+                onSuccess = {
+                    resetIdentity = false
+                    // A new identity needs a new recovery key.
+                    messenger.enableRecovery().onSuccess { shownKey = it }.onFailure { error = messenger.describe(it) }
+                    null
+                },
+                onFailure = { messenger.describe(it) },
+            )
+        }
     }
 
     removeDevice?.let { device ->
