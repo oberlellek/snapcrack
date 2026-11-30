@@ -80,12 +80,29 @@
       ansible.builtin.import_tasks: matrix-config.yml
       when: snapcrack_matrix_enabled | bool
 
+    # "Changed" means a container was created, recreated, started or removed: compare the
+    # container IDs and states before and after (the wording of compose's output varies).
+    - name: Containers before
+      ansible.builtin.command:
+        cmd: docker compose ps --all --format '{{ "{{" }}.Name{{ "}}" }} {{ "{{" }}.ID{{ "}}" }} {{ "{{" }}.State{{ "}}" }}'
+        chdir: "{{ snapcrack_dir }}"
+      register: compose_before
+      changed_when: false
+      failed_when: false
+
     - name: Build and start containers
       ansible.builtin.command:
         cmd: docker compose up --detach --build --remove-orphans --quiet-pull
         chdir: "{{ snapcrack_dir }}"
       register: compose_up
-      changed_when: compose_up.stderr is search('(Recreated|Created|Started)')
+      changed_when: false
+
+    - name: Containers after
+      ansible.builtin.command:
+        cmd: docker compose ps --all --format '{{ "{{" }}.Name{{ "}}" }} {{ "{{" }}.ID{{ "}}" }} {{ "{{" }}.State{{ "}}" }}'
+        chdir: "{{ snapcrack_dir }}"
+      register: compose_after
+      changed_when: (compose_before.stdout_lines | default([]) | sort) != (compose_after.stdout_lines | sort)
 
     - name: Wait until the server answers
       ansible.builtin.uri:

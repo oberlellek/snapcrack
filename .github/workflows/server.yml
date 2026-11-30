@@ -180,8 +180,8 @@ jobs:
             --resolve matrix.example.org:127.0.0.1 --resolve push.example.org:127.0.0.1
           curl -fsS --cacert /tmp/ca/ca.crt --resolve matrix.example.org:443:127.0.0.1 https://matrix.example.org/.well-known/matrix/client
           # A second run changes nothing (secrets, signing key, token and config stay).
-          ansible-playbook -i /tmp/roletest/inventory.ini snapcrack.yml --tags server | tee /tmp/second-server-run.txt
-          grep -q 'changed=0' /tmp/second-server-run.txt
+          ansible-playbook -i /tmp/roletest/inventory.ini snapcrack.yml --tags server --diff | tee /tmp/second-server-run.txt
+          grep -q 'changed=0' /tmp/second-server-run.txt || { grep -B2 -A12 'changed:' /tmp/second-server-run.txt; exit 1; }
 
       - name: Container logs
         if: failure()
