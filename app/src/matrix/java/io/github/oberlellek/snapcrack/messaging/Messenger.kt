@@ -159,6 +159,7 @@ class Messenger(
 
     private val clientMutex = Mutex()
     private val verifierMutex = Mutex()
+    private val identityMutex = Mutex()
     private val syncMutex = Mutex()
     private val processMutex = Mutex()
     private val reconcileMutex = Mutex()
@@ -179,9 +180,10 @@ class Messenger(
     private val sdkCacheDir get() = File(context.cacheDir, "matrix$profile")
 
     init {
-        initSdk(context)
         scope.launch {
             try {
+                // Loading the native library takes a moment: not on the main thread.
+                initSdk(context)
                 restore()
             } catch (e: Exception) {
                 AppLog.w(TAG, "Could not restore the Matrix session", e)
@@ -300,33 +302,11 @@ class Messenger(
         startSync()
         // Cross-signing and key backup are set up in the background; wait so the UI shows the right state.
         withTimeoutOrNull(30_000) { client?.encryption()?.waitForE2eeInitializationTasks() }
-        ensureIdentity(username, password)
+        client?.let { createIdentityIfMissing(it, username, password) }
         refreshSecurity()
         registerPusher()
     }
 
-    /**
-     * A brand-new account has no cross-signing identity yet. The SDK normally creates it on its
-     * own; if that did not happen, create it here (the password is at hand right after login).
-     * Never done when the account already has an identity: that would cut off its other devices.
-     */
-    private suspend fun ensureIdentity(username: String, password: String) {
-        val c = client ?: return
-        val encryption = c.encryption()
-        val existing = runCatching { encryption.userIdentity(c.userId(), true) }.getOrNull()
-        if (existing != null) return
-        AppLog.i(TAG, "No cross-signing identity yet, creating one")
-        try {
-            val handle = encryption.resetIdentity() ?: return // created without further questions
-            // The server may ask for the password again (user-interactive auth) to publish the keys.
-            val session = (handle.authType() as? CrossSigningResetAuthType.Uiaa)?.info?.session.orEmpty()
-            handle.reset(AuthData.Password(AuthDataPasswordDetails(identifier = username.trim().lowercase(), password = password, session = session)))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AppLog.w(TAG, "Could not create the cross-signing identity", e)
-        }
-    }
 
     private fun deviceName() = "Snapcrack · ${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
 
@@ -360,9 +340,49 @@ class Messenger(
         repeat(30) {
             if (client !== c) return
             withTimeoutOrNull(20_000) { runCatching { c.encryption().waitForE2eeInitializationTasks() } }
+            createIdentityIfMissing(c)
             if (ensureVerifier() != null) return
             delay(5_000)
         }
+    }
+
+    /**
+     * An account without a cross-signing identity can neither confirm devices nor verify friends
+     * (the SDK refuses). The SDK normally creates it with the first device; if that failed (e.g.
+     * the first login broke off), create it here. Only when the server confirms the account has
+     * none: replacing an existing identity would cut off the account's other devices. [password]
+     * is only known right after login, in case the server asks for it again.
+     */
+    private suspend fun createIdentityIfMissing(c: Client, username: String? = null, password: String? = null) = identityMutex.withLock {
+        val hasIdentity = try {
+            rest().hasCrossSigningIdentity(c.userId())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.w(TAG, "Could not check the cross-signing identity", e)
+            return@withLock
+        }
+        if (hasIdentity) return@withLock
+        AppLog.i(TAG, "The account has no cross-signing identity yet, creating it")
+        try {
+            val handle = c.encryption().resetIdentity()
+            if (handle == null) {
+                AppLog.i(TAG, "Cross-signing identity created")
+            } else if (username != null && password != null) {
+                // The server asks for the password again (user-interactive auth) to publish the keys.
+                val session = (handle.authType() as? CrossSigningResetAuthType.Uiaa)?.info?.session.orEmpty()
+                handle.reset(AuthData.Password(AuthDataPasswordDetails(identifier = username.trim().lowercase(), password = password, session = session)))
+                AppLog.i(TAG, "Cross-signing identity created (with password)")
+            } else {
+                AppLog.w(TAG, "Creating the identity needs the password (${handle.authType()}); log in again")
+                runCatching { handle.cancel() }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.w(TAG, "Could not create the cross-signing identity", e)
+        }
+        refreshSecurity()
     }
 
     private suspend fun ensureVerifier(): MatrixVerification? {
@@ -1364,7 +1384,7 @@ class Messenger(
         private var sdkReady = false
 
         /** Once per process: the SDK's async runtime and logging (to logcat; verbose in debug builds). */
-        private fun initSdk(context: Context) {
+        fun initSdk(context: Context) {
             if (sdkReady) return
             synchronized(this) {
                 if (sdkReady) return

@@ -103,9 +103,16 @@ object CrashLog {
                 .getHistoricalProcessExitReasons(null, 0, 10)
         }.getOrDefault(emptyList())
 
-    /** The last few times the app ended, for the diagnostics report. */
+    /** The last few times the app ended, for the diagnostics report (with details of the latest crash). */
     fun recentExits(context: Context): String =
-        if (Build.VERSION.SDK_INT >= 30) exitReasons(context).take(5).joinToString("\n") { describe(it, withTrace = false) } else ""
+        if (Build.VERSION.SDK_INT >= 30) recentExitsApi30(context) else ""
+
+    @RequiresApi(30)
+    private fun recentExitsApi30(context: Context): String {
+        val exits = exitReasons(context).take(5)
+        val latestCrash = exits.firstOrNull { it.reason == ApplicationExitInfo.REASON_CRASH_NATIVE || it.reason == ApplicationExitInfo.REASON_ANR }
+        return exits.joinToString("\n") { describe(it, withTrace = it === latestCrash) }
+    }
 
     @RequiresApi(30)
     private fun describe(exit: ApplicationExitInfo, withTrace: Boolean): String {

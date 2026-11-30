@@ -19,7 +19,7 @@ class HttpsTest {
     @Test
     fun sdkCanTalkHttps() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        Messenger(context, "https-check") // sets up the SDK like the app does
+        Messenger.initSdk(context) // sets up the SDK like the app does
         val client = ClientBuilder().homeserverUrl("https://matrix-client.matrix.org").inMemoryStore().build()
         try {
             val details = client.homeserverLoginDetails()

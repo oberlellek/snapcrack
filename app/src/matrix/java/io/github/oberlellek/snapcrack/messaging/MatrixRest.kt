@@ -118,6 +118,13 @@ class MatrixRest(serverUrl: String, private val accessToken: () -> String? = { n
         uia("DELETE", path, buildJsonObject {}, auth)?.let { throw IOException("Gerät nicht abgemeldet") }
     }
 
+    /** Does the account have a cross-signing identity (master key) on the server? */
+    suspend fun hasCrossSigningIdentity(userId: String): Boolean {
+        val body = buildJsonObject { putJsonObject("device_keys") { put(userId, kotlinx.serialization.json.JsonArray(emptyList())) } }
+        val answer = call("POST", "_matrix/client/v3/keys/query", body)
+        return (answer["master_keys"] as? JsonObject)?.containsKey(userId) == true
+    }
+
     /**
      * Finds the Matrix push gateway for a UnifiedPush endpoint. ntfy (also self-hosted) offers
      * one at /_matrix/push/v1/notify on the same host; otherwise the public UnifiedPush gateway
