@@ -213,7 +213,8 @@ jobs:
           f=$(find app/build/outputs/androidTest-results -name 'TEST-*.xml' | head -1)
           test -n "$f" || { echo "no device test results"; exit 1; }
           head -5 "$f"
-          grep -q 'tests="1"' "$f" && grep -q 'skipped="0"' "$f" && grep -q 'failures="0"' "$f"
+          # Flow test (plain HTTP to the runner) and the HTTPS check against a public homeserver.
+          grep -q 'tests="2"' "$f" && grep -q 'skipped="0"' "$f" && grep -q 'failures="0"' "$f" && grep -q 'errors="0"' "$f"
 
       - name: Synapse log
         if: failure()

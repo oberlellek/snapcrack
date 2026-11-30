@@ -16,6 +16,8 @@ unifiedpush = "3.3.6"
 work = "2.12.0"
 robolectric = "4.18.1"
 matrixSdk = "26.11.17"
+# Must match the rustls-platform-verifier crate inside the Matrix SDK (0.7.1 -> Android part 0.2.0).
+rustlsPlatformVerifier = "0.2.0"
 androidxTestRunner = "1.7.0"
 androidxTestExtJunit = "1.3.0"
 
@@ -54,6 +56,7 @@ unifiedpush = { module = "org.unifiedpush.android:connector", version.ref = "uni
 junit = { module = "junit:junit", version.ref = "junit" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
 matrix-sdk = { module = "org.matrix.rustcomponents:sdk-android", version.ref = "matrixSdk" }
+rustls-platform-verifier = { module = "org.rustls:rustls-platform-verifier", version.ref = "rustlsPlatformVerifier" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidxTestRunner" }
 androidx-test-ext-junit = { module = "androidx.test.ext:junit", version.ref = "androidxTestExtJunit" }
 

@@ -107,7 +107,8 @@ android {
 androidComponents {
     onVariants(selector().withFlavor("backend" to "matrix")) { variant ->
         val keep = if (variant.buildType == "release") setOf("arm64-v8a") else setOf("arm64-v8a", "x86_64")
-        val drop = setOf("armeabi-v7a", "x86", "x86_64", "arm64-v8a") - keep
+        // (JNA also brings armeabi and mips builds of its small helper library.)
+        val drop = setOf("armeabi", "armeabi-v7a", "mips", "mips64", "x86", "x86_64", "arm64-v8a") - keep
         variant.packaging.jniLibs.excludes.addAll(drop.map { "/lib/$it/**" })
     }
 }
@@ -149,6 +150,7 @@ dependencies {
     }
 
     "matrixImplementation"(libs.matrix.sdk)
+    "matrixImplementation"(libs.rustls.platform.verifier)
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

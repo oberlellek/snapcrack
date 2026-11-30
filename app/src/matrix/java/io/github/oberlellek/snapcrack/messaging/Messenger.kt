@@ -1367,6 +1367,10 @@ class Messenger(
             synchronized(this) {
                 if (sdkReady) return
                 val debug = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+                // HTTPS certificate checks use Android's trust store; the native side needs the
+                // app context for that, before anything else (see org.matrix.rustsdk.Android).
+                System.loadLibrary("matrix_sdk_ffi")
+                org.matrix.rustsdk.Android.init(context.applicationContext)
                 runCatching {
                     initPlatform(
                         TracingConfiguration(

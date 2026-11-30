@@ -10,3 +10,6 @@
 -keep class com.sun.jna.** { *; }
 -keep class * implements com.sun.jna.** { *; }
 -dontwarn java.awt.**
+# Called from the SDK's native code by name (HTTPS certificate checks, Android setup).
+-keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }
+-keep class org.matrix.rustsdk.Android { *; }

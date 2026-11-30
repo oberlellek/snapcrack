@@ -11,6 +11,14 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // Android part of rustls-platform-verifier (HTTPS certificate checks of the Matrix SDK
+        // through Android's trust store). Published only in this Maven repo on GitHub.
+        exclusiveContent {
+            forRepository {
+                maven("https://raw.githubusercontent.com/rustls/rustls-platform-verifier/maven-archive/android-release-support/maven/")
+            }
+            filter { includeModule("org.rustls", "rustls-platform-verifier") }
+        }
     }
 }
 
