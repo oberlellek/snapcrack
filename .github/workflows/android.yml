@@ -176,6 +176,7 @@ jobs:
           snapcrack_matrix_domain: matrix.example.org
           snapcrack_matrix_registration_token: "ci-registration-token"
           snapcrack_matrix_log_level: INFO
+          snapcrack_matrix_access_log: true
           VARS
           ansible-playbook -i /tmp/matrixci/inventory.ini snapcrack.yml --tags server
           curl -fsS http://127.0.0.1:8089/_matrix/client/versions > /dev/null
@@ -214,7 +215,7 @@ jobs:
 
       - name: Synapse log
         if: failure()
-        run: cd /opt/snapcrack && sudo docker compose logs --tail 300 synapse
+        run: cd /opt/snapcrack && sudo docker compose logs synapse | grep -vE 'lrucache|background_updates' | tail -400
 
       - name: Upload device test reports
         if: always()

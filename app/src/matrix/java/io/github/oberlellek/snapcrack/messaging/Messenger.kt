@@ -30,12 +30,18 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import org.matrix.rustcomponents.sdk.AuthData
+import org.matrix.rustcomponents.sdk.AuthDataPasswordDetails
 import org.matrix.rustcomponents.sdk.Client
+import org.matrix.rustcomponents.sdk.LogLevel
+import org.matrix.rustcomponents.sdk.TracingConfiguration
+import org.matrix.rustcomponents.sdk.initPlatform
 import org.matrix.rustcomponents.sdk.ClientBuildException
 import org.matrix.rustcomponents.sdk.ClientBuilder
 import org.matrix.rustcomponents.sdk.ClientException
 import org.matrix.rustcomponents.sdk.ClientSessionDelegate
 import org.matrix.rustcomponents.sdk.CreateRoomParameters
+import org.matrix.rustcomponents.sdk.CrossSigningResetAuthType
 import org.matrix.rustcomponents.sdk.EnableRecoveryProgress
 import org.matrix.rustcomponents.sdk.EnableRecoveryProgressListener
 import org.matrix.rustcomponents.sdk.EventOrTransactionId
@@ -171,6 +177,7 @@ class Messenger(
     private val sdkCacheDir get() = File(context.cacheDir, "matrix$profile")
 
     init {
+        initSdk(context)
         scope.launch {
             try {
                 restore()
@@ -289,8 +296,32 @@ class Messenger(
         startSync()
         // Cross-signing and key backup are set up in the background; wait so the UI shows the right state.
         withTimeoutOrNull(30_000) { client?.encryption()?.waitForE2eeInitializationTasks() }
+        ensureIdentity(username, password)
         refreshSecurity()
         registerPusher()
+    }
+
+    /**
+     * A brand-new account has no cross-signing identity yet. The SDK normally creates it on its
+     * own; if that did not happen, create it here (the password is at hand right after login).
+     * Never done when the account already has an identity: that would cut off its other devices.
+     */
+    private suspend fun ensureIdentity(username: String, password: String) {
+        val c = client ?: return
+        val encryption = c.encryption()
+        val existing = runCatching { encryption.userIdentity(c.userId(), true) }.getOrNull()
+        if (existing != null) return
+        Log.i(TAG, "No cross-signing identity yet, creating one")
+        try {
+            val handle = encryption.resetIdentity() ?: return // created without further questions
+            // The server may ask for the password again (user-interactive auth) to publish the keys.
+            val session = (handle.authType() as? CrossSigningResetAuthType.Uiaa)?.info?.session.orEmpty()
+            handle.reset(AuthData.Password(AuthDataPasswordDetails(identifier = username.trim().lowercase(), password = password, session = session)))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not create the cross-signing identity", e)
+        }
     }
 
     private fun deviceName() = "Snapcrack · ${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
@@ -1313,6 +1344,32 @@ class Messenger(
 
     companion object {
         private const val TAG = "Messenger"
+
+        @Volatile
+        private var sdkReady = false
+
+        /** Once per process: the SDK's async runtime and logging (to logcat; verbose in debug builds). */
+        private fun initSdk(context: Context) {
+            if (sdkReady) return
+            synchronized(this) {
+                if (sdkReady) return
+                val debug = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+                runCatching {
+                    initPlatform(
+                        TracingConfiguration(
+                            logLevel = if (debug) LogLevel.INFO else LogLevel.WARN,
+                            traceLogPacks = emptyList(),
+                            extraTargets = emptyList(),
+                            writeToStdoutOrSystem = true,
+                            writeToFiles = null,
+                            sentryConfig = null,
+                        ),
+                        false,
+                    )
+                }.onFailure { Log.w(TAG, "SDK platform setup failed", it) }
+                sdkReady = true
+            }
+        }
         private const val PUSH_PREFS = "matrix_push"
         private const val NOT_READY = "Die Verschlüsselung wird noch eingerichtet, bitte gleich nochmal versuchen"
 
