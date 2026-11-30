@@ -3,7 +3,8 @@
 # with a token, and everything on the server is deleted after {{ snapcrack_matrix_retention_days }} days.
 
 server_name: "{{ snapcrack_matrix_server_name }}"
-public_baseurl: "https://{{ snapcrack_matrix_domain }}/"
+# Clients switch to this address after logging in, so it must be reachable from the phones.
+public_baseurl: "{{ snapcrack_matrix_public_baseurl }}"
 pid_file: /data/homeserver.pid
 signing_key_path: /data/signing.key
 media_store_path: /data/media_store

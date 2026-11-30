@@ -177,6 +177,8 @@ jobs:
           snapcrack_matrix_registration_token: "ci-registration-token"
           snapcrack_matrix_log_level: INFO
           snapcrack_matrix_access_log: true
+          # The SDK switches to this address after login; the emulator reaches the runner as 10.0.2.2.
+          snapcrack_matrix_public_baseurl: "http://10.0.2.2:8089/"
           VARS
           ansible-playbook -i /tmp/matrixci/inventory.ini snapcrack.yml --tags server
           curl -fsS http://127.0.0.1:8089/_matrix/client/versions > /dev/null

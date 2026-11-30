@@ -288,8 +288,10 @@ class Messenger(
                 val c = buildClient(url, passphrase)
                 c.login(username.trim().lowercase(), password, deviceName(), null)
                 val s = c.session()
-                sessions.save(StoredSession(url, s.userId, s.deviceId, s.accessToken, s.refreshToken, s.oauthData, storePassphrase = passphrase))
-                attach(c, url)
+                // The server may name its own address in the login answer; the SDK uses that one.
+                val homeserver = MatrixRest.normalize(s.homeserverUrl.ifBlank { url })
+                sessions.save(StoredSession(homeserver, s.userId, s.deviceId, s.accessToken, s.refreshToken, s.oauthData, storePassphrase = passphrase))
+                attach(c, homeserver)
             }
         }
         // Outside the lock: starting the sync takes it too.

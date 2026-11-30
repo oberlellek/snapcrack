@@ -57,6 +57,8 @@ snapcrack_matrix_domain: ""
 # Matrix user IDs look like @anna:<server name>. Cannot be changed once accounts exist.
 snapcrack_matrix_server_name: "{{ snapcrack_matrix_domain }}"
 snapcrack_matrix_cert_name: "{{ snapcrack_matrix_domain }}"
+# Address clients are told to use (in the login answer and .well-known). Only change it for tests.
+snapcrack_matrix_public_baseurl: "https://{{ snapcrack_matrix_domain }}/"
 snapcrack_matrix_port: 8089
 # Friends need this token to create an account (like the invite code). Letters, digits and
 # . _ ~ - only, 8 to 64 characters. Changing it revokes the old token.
