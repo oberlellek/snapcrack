@@ -65,6 +65,12 @@ fun OnboardingScreen(messenger: Messenger, onBack: () -> Unit, onDone: () -> Uni
     val scope = rememberCoroutineScope()
     var step by rememberSaveable { mutableStateOf(Step.Account) }
     var recoveryKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val account by messenger.account.collectAsStateWithLifecycle()
+    val restoring by messenger.restoring.collectAsStateWithLifecycle()
+    val restoreError by messenger.restoreError.collectAsStateWithLifecycle()
+    // Came here because the stored login was still loading (or failed): continue once it is there.
+    val waitingForRestore = remember { messenger.restoring.value || messenger.restoreError.value != null }
+    LaunchedEffect(account) { if (waitingForRestore && account != null) onDone() }
 
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         context.findActivity()?.let { Push.setUp(it) }
@@ -93,7 +99,32 @@ fun OnboardingScreen(messenger: Messenger, onBack: () -> Unit, onDone: () -> Uni
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
         ) {
             when (step) {
-                Step.Account -> AccountStep(messenger) { created ->
+                Step.Account -> if (restoring) {
+                    VSpace(24.dp)
+                    Row {
+                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                        HSpace(12.dp)
+                        Text("Deine Anmeldung wird geladen …", color = Color.White)
+                    }
+                    Text(
+                        "Nach einem Absturz kann das einen Moment dauern.",
+                        color = Color.White.copy(alpha = 0.6f),
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                } else {
+                    restoreError?.let { error ->
+                        VSpace(8.dp)
+                        Text("Deine Anmeldung konnte nicht geladen werden: $error", color = MaterialTheme.colorScheme.error, fontSize = 14.sp)
+                        OutlinedButton(onClick = { messenger.retryRestore() }, modifier = Modifier.padding(vertical = 6.dp)) { Text("Erneut versuchen") }
+                        Text(
+                            "Oder melde dich neu an (das wird ein neues Gerät, das du bestätigen musst).",
+                            color = Color.White.copy(alpha = 0.6f),
+                            fontSize = 13.sp,
+                        )
+                        VSpace(12.dp)
+                    }
+                    AccountStep(messenger) { created ->
                     if (created) {
                         step = Step.RecoveryKey
                         scope.launch { recoveryKey = messenger.enableRecovery().getOrNull() }
@@ -102,6 +133,8 @@ fun OnboardingScreen(messenger: Messenger, onBack: () -> Unit, onDone: () -> Uni
                     } else {
                         finish()
                     }
+                    }
+                    DiagnosticsSection()
                 }
                 Step.RecoveryKey -> RecoveryKeyStep(recoveryKey, onRetry = {
                     scope.launch { recoveryKey = messenger.enableRecovery().getOrNull() }

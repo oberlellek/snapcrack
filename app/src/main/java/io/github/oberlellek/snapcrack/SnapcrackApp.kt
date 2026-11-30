@@ -136,7 +136,7 @@ object CrashLog {
                     appendLine()
                     // Native crashes come as a binary tombstone; its readable parts (abort message,
                     // function names of the backtrace) are enough to find the cause.
-                    append(readableParts(trace).take(12_000))
+                    append((Tombstone.summarize(trace) ?: readableParts(trace)).take(20_000))
                 }
             }
         }

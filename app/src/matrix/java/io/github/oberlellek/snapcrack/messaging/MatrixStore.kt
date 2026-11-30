@@ -41,10 +41,13 @@ class SessionStore(context: Context, fileName: String, private val box: SecretBo
     private val file = File(context.filesDir, fileName)
     private val json = Json { ignoreUnknownKeys = true }
 
+    fun exists(): Boolean = file.exists()
+
+    /** null: nobody is logged in. Throws if a session is stored but cannot be read. */
     @Synchronized
     fun load(): StoredSession? {
         if (!file.exists()) return null
-        return runCatching { json.decodeFromString<StoredSession>(box.open(file.readBytes()).decodeToString()) }.getOrNull()
+        return json.decodeFromString<StoredSession>(box.open(file.readBytes()).decodeToString())
     }
 
     @Synchronized

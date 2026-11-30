@@ -181,15 +181,20 @@ class Messenger(
     private val sdkDataDir get() = File(context.filesDir, "matrix$profile")
     private val sdkCacheDir get() = File(context.cacheDir, "matrix$profile")
 
+    private val _restoring = MutableStateFlow(sessions.exists())
+    /** A stored login is being loaded (after a crash this can take a while). */
+    val restoring: StateFlow<Boolean> = _restoring
+
+    private val _restoreError = MutableStateFlow<String?>(null)
+    /** Why the stored login could not be loaded; the login screen offers to try again. */
+    val restoreError: StateFlow<String?> = _restoreError
+
     init {
         scope.launch {
             try {
                 // Loading the native library takes a moment: not on the main thread.
                 initSdk(context)
                 restore()
-            } catch (e: Exception) {
-                AppLog.w(TAG, "Could not restore the Matrix session", e)
-                _problem.value = "Anmeldung konnte nicht geladen werden: ${explain(e)}"
             } finally {
                 clientReady.complete(Unit)
             }
@@ -229,11 +234,11 @@ class Messenger(
 
     private val sessionDelegate = object : ClientSessionDelegate {
         override fun retrieveSessionFromKeychain(userId: String): Session =
-            sessions.load()?.toSession() ?: throw ClientException.Generic("No session stored", null)
+            runCatching { sessions.load() }.getOrNull()?.toSession() ?: throw ClientException.Generic("No session stored", null)
 
         override fun saveSessionInKeychain(session: Session) {
             // Token refresh: keep the store passphrase, update the tokens.
-            sessions.load()?.let {
+            runCatching { sessions.load() }.getOrNull()?.let {
                 sessions.save(it.copy(accessToken = session.accessToken, refreshToken = session.refreshToken, oauthData = session.oauthData))
             }
         }
@@ -265,11 +270,33 @@ class Messenger(
             .build()
     }
 
-    private suspend fun restore() {
-        val stored = sessions.load() ?: return
-        val c = buildClient(stored.serverUrl, stored.storePassphrase)
-        c.restoreSession(stored.toSession())
-        attach(c, stored.serverUrl)
+    private suspend fun restore() = clientMutex.withLock {
+        if (client != null) return@withLock
+        _restoring.value = true
+        try {
+            val stored = sessions.load() ?: return@withLock
+            AppLog.i(TAG, "Restoring session of ${stored.userId} device ${stored.deviceId}")
+            val c = buildClient(stored.serverUrl, stored.storePassphrase)
+            c.restoreSession(stored.toSession())
+            attach(c, stored.serverUrl)
+            _restoreError.value = null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Keep the stored login: this may be temporary (e.g. right after a crash).
+            AppLog.w(TAG, "Could not restore the Matrix session", e)
+            _restoreError.value = explain(e)
+        } finally {
+            _restoring.value = false
+        }
+    }
+
+    /** Tries again to load the stored login (after [restoreError]). */
+    fun retryRestore() {
+        scope.launch {
+            restore()
+            if (client != null && inForeground) startSync()
+        }
     }
 
     /** Creates an account with the registration token, then logs in (this becomes the first device). */
