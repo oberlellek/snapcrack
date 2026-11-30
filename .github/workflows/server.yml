@@ -173,8 +173,9 @@ jobs:
       # Matrix test version: Synapse from the same deployment, through nginx, closed to the outside,
       # and pushes from Synapse reach the own ntfy (through nginx on this host).
       - name: End-to-end check of the Matrix homeserver
+        working-directory: deploy/ansible
         run: |
-          python3 deploy/tests/matrix_smoke.py --homeserver https://matrix.example.org --token ci-registration-token \
+          python3 ../tests/matrix_smoke.py --homeserver https://matrix.example.org --token ci-registration-token \
             --ntfy-public https://push.example.org --ntfy-local http://127.0.0.1:8088 --cafile /tmp/ca/ca.crt \
             --resolve matrix.example.org:127.0.0.1 --resolve push.example.org:127.0.0.1
           curl -fsS --cacert /tmp/ca/ca.crt --resolve matrix.example.org:443:127.0.0.1 https://matrix.example.org/.well-known/matrix/client
