@@ -150,6 +150,7 @@ class Messenger(
     private val roomInfoHandles = ConcurrentHashMap<String, TaskHandle>()
 
     private val clientMutex = Mutex()
+    private val verifierMutex = Mutex()
     private val syncMutex = Mutex()
     private val processMutex = Mutex()
     private val reconcileMutex = Mutex()
@@ -311,8 +312,37 @@ class Messenger(
             })
         }
         refreshSecurity()
-        verifier = MatrixVerification(scope, c.getSessionVerificationController(), c.userId(), _verification)
         scheduleReconcile()
+        scope.launch { prepareVerification(c) }
+    }
+
+    /**
+     * The verification controller needs the account's cross-signing identity, which the SDK sets
+     * up in the background after login. Create it as soon as that is done, so requests from the
+     * user's other devices are received.
+     */
+    private suspend fun prepareVerification(c: Client) {
+        repeat(30) {
+            if (client !== c) return
+            withTimeoutOrNull(20_000) { runCatching { c.encryption().waitForE2eeInitializationTasks() } }
+            if (ensureVerifier() != null) return
+            delay(5_000)
+        }
+    }
+
+    private suspend fun ensureVerifier(): MatrixVerification? {
+        verifier?.let { return it }
+        val c = client ?: return null
+        return verifierMutex.withLock {
+            verifier ?: try {
+                MatrixVerification(scope, c.getSessionVerificationController(), c.userId(), _verification).also { verifier = it }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Verification not ready yet", e)
+                null
+            }
+        }
     }
 
     private fun refreshSecurity() {
@@ -398,12 +428,12 @@ class Messenger(
 
     /** Asks the account's other (confirmed) devices to confirm this one by comparing emojis. */
     fun verifyThisDevice() {
-        verifier?.requestOwnDevice() ?: run { _problem.value = "Noch nicht verbunden, bitte gleich nochmal" }
+        scope.launch { ensureVerifier()?.requestOwnDevice() ?: run { _problem.value = NOT_READY } }
     }
 
     /** Compares emojis with a friend; afterwards their devices are trusted, and changes are noticed. */
     fun verifyFriend(userId: String) {
-        verifier?.requestUser(userId) ?: run { _problem.value = "Noch nicht verbunden, bitte gleich nochmal" }
+        scope.launch { ensureVerifier()?.requestUser(userId) ?: run { _problem.value = NOT_READY } }
     }
 
     fun acceptVerification() = verifier?.accept()
@@ -1284,6 +1314,7 @@ class Messenger(
     companion object {
         private const val TAG = "Messenger"
         private const val PUSH_PREFS = "matrix_push"
+        private const val NOT_READY = "Die Verschlüsselung wird noch eingerichtet, bitte gleich nochmal versuchen"
 
         /** Receipt reference for screenshots of the chat itself (not of a snap). */
         const val CHAT_REF = "chat"
