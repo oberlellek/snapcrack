@@ -5,6 +5,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.github.oberlellek.snapcrack.data.Item
 import io.github.oberlellek.snapcrack.data.SecretBox
 import io.github.oberlellek.snapcrack.net.ReceiptPayload
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -14,6 +16,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -73,14 +76,34 @@ class MatrixFlowTest {
         }
         val recoveryKey = anna.enableRecovery().getOrThrow()
 
-        // Friendship: an invite to an encrypted direct chat, accepted by Ben.
+        // Friendship: an invite to an encrypted direct chat, accepted by Ben. Ben's app is in the
+        // background when it comes; a push wakes it (background sync) and he opens the app while
+        // that sync is still running - what happened on a real phone when the app crashed.
+        ben.onBackground()
+        delay(6_000) // the sync stops 5 s after the app went to the background
         assertEquals("Anfrage gesendet", anna.requestFriend("ben_$run").getOrThrow())
-        until("Ben sees the request") { ben.refreshFriends(); ben.requests.value?.incoming?.isNotEmpty() == true }
+        val wakeUp = async(Dispatchers.IO) { ben.sync() }
+        delay(1_000)
+        ben.onForeground()
+        wakeUp.await().getOrThrow()
+        // No manual refresh from here on: the lists have to update on their own.
+        until("Ben sees the request") { ben.requests.value?.incoming?.isNotEmpty() == true }
         ben.acceptRequest(ben.requests.value!!.incoming.single().id).getOrThrow()
-        until("both are friends") {
-            anna.refreshFriends()
-            anna.db.friend(benId) != null && ben.db.friend(annaId) != null
-        }
+        until("both are friends") { anna.db.friend(benId) != null && ben.db.friend(annaId) != null }
+
+        // Friends compare emojis (verification between two people, through their chat).
+        anna.verifyFriend(benId)
+        until("Ben is asked") { ben.verification.value is Verification.Incoming }
+        assertFalse((ben.verification.value as Verification.Incoming).ownDevice)
+        ben.acceptVerification()
+        until("both compare emojis") { anna.verification.value is Verification.Compare && ben.verification.value is Verification.Compare }
+        assertEquals((anna.verification.value as Verification.Compare).emojis, (ben.verification.value as Verification.Compare).emojis)
+        anna.confirmEmojis()
+        ben.confirmEmojis()
+        until("friend verification done") { anna.verification.value == Verification.Done && ben.verification.value == Verification.Done }
+        anna.dismissVerification()
+        ben.dismissVerification()
+        until("they trust each other") { anna.db.friend(benId)?.verified == true && ben.db.friend(annaId)?.verified == true }
 
         // Text
         anna.sendText(benId, "Hallo Ben")

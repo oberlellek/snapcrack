@@ -1,6 +1,6 @@
 package io.github.oberlellek.snapcrack.messaging
 
-import android.util.Log
+import io.github.oberlellek.snapcrack.AppLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -75,6 +75,7 @@ class MatrixVerification(
      * new device's keys yet (right after its login) silently ignores the request.
      */
     private fun request(ownDevice: Boolean, call: suspend () -> Unit) {
+        AppLog.i(TAG, "requesting verification (own device: $ownDevice)")
         requestedByUs = true
         _state.value = Verification.Waiting(ownDevice)
         resendJob?.cancel()
@@ -91,7 +92,7 @@ class MatrixVerification(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w(TAG, "Verification request failed", e)
+                    AppLog.w(TAG, "Verification request failed", e)
                     _state.value = Verification.Failed("Anfrage konnte nicht gesendet werden: ${e.message ?: e.javaClass.simpleName}")
                     return@launch
                 }
@@ -145,7 +146,7 @@ class MatrixVerification(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Verification step failed", e)
+                AppLog.w(TAG, "Verification step failed", e)
                 if (failure != null) _state.value = Verification.Failed("$failure: ${e.message ?: e.javaClass.simpleName}")
             }
         }
@@ -154,6 +155,7 @@ class MatrixVerification(
     // --- callbacks from the SDK (on its own threads) ---
 
     override fun didReceiveVerificationRequest(details: SessionVerificationRequestDetails) {
+        AppLog.i(TAG, "request received from ${details.senderProfile.userId} device ${details.deviceId}")
         requestedByUs = false
         incoming = details
         val userId = details.senderProfile.userId
@@ -165,6 +167,7 @@ class MatrixVerification(
     }
 
     override fun didAcceptVerificationRequest() {
+        AppLog.i(TAG, "request accepted (requested by us: $requestedByUs)")
         resendJob?.cancel()
         _state.value = Verification.Starting
         // The side that asked starts the emoji comparison.
@@ -172,6 +175,7 @@ class MatrixVerification(
     }
 
     override fun didStartSasVerification() {
+        AppLog.i(TAG, "emoji comparison started")
         if (_state.value !is Verification.Compare) _state.value = Verification.Starting
     }
 
@@ -188,15 +192,18 @@ class MatrixVerification(
     }
 
     override fun didFinish() {
+        AppLog.i(TAG, "finished")
         _state.value = Verification.Done
     }
 
     override fun didCancel() {
+        AppLog.i(TAG, "cancelled")
         if (System.currentTimeMillis() - withdrawnAt < 5_000) return
         if (_state.value !is Verification.Failed) _state.value = Verification.Failed("Die Bestätigung wurde abgebrochen.")
     }
 
     override fun didFail() {
+        AppLog.w(TAG, "failed")
         _state.value = Verification.Failed("Die Bestätigung ist fehlgeschlagen. Versucht es noch einmal.")
     }
 

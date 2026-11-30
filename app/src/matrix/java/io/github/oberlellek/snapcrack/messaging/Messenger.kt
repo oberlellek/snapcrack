@@ -1,5 +1,6 @@
 package io.github.oberlellek.snapcrack.messaging
 
+import io.github.oberlellek.snapcrack.AppLog
 import android.content.Context
 import android.os.Build
 import android.util.Log
@@ -35,6 +36,7 @@ import org.matrix.rustcomponents.sdk.AuthDataPasswordDetails
 import org.matrix.rustcomponents.sdk.Client
 import org.matrix.rustcomponents.sdk.LogLevel
 import org.matrix.rustcomponents.sdk.TracingConfiguration
+import org.matrix.rustcomponents.sdk.TracingFileConfiguration
 import org.matrix.rustcomponents.sdk.initPlatform
 import org.matrix.rustcomponents.sdk.ClientBuildException
 import org.matrix.rustcomponents.sdk.ClientBuilder
@@ -182,7 +184,7 @@ class Messenger(
             try {
                 restore()
             } catch (e: Exception) {
-                Log.w(TAG, "Could not restore the Matrix session", e)
+                AppLog.w(TAG, "Could not restore the Matrix session", e)
                 _problem.value = "Anmeldung konnte nicht geladen werden: ${explain(e)}"
             } finally {
                 clientReady.complete(Unit)
@@ -191,7 +193,7 @@ class Messenger(
         }
         scope.launch {
             for (request in reconcileRequests) {
-                runCatching { reconcile() }.onFailure { if (it is CancellationException) throw it; Log.w(TAG, "Reconcile failed", it) }
+                runCatching { reconcile() }.onFailure { if (it is CancellationException) throw it; AppLog.w(TAG, "Reconcile failed", it) }
                 delay(300)
             }
         }
@@ -313,7 +315,7 @@ class Messenger(
         val encryption = c.encryption()
         val existing = runCatching { encryption.userIdentity(c.userId(), true) }.getOrNull()
         if (existing != null) return
-        Log.i(TAG, "No cross-signing identity yet, creating one")
+        AppLog.i(TAG, "No cross-signing identity yet, creating one")
         try {
             val handle = encryption.resetIdentity() ?: return // created without further questions
             // The server may ask for the password again (user-interactive auth) to publish the keys.
@@ -322,7 +324,7 @@ class Messenger(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Could not create the cross-signing identity", e)
+            AppLog.w(TAG, "Could not create the cross-signing identity", e)
         }
     }
 
@@ -372,7 +374,7 @@ class Messenger(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Verification not ready yet", e)
+                AppLog.w(TAG, "Verification not ready yet", e)
                 null
             }
         }
@@ -517,7 +519,7 @@ class Messenger(
     // --- push ---
 
     fun pushEndpointChanged() {
-        scope.launch { runCatching { registerPusher() }.onFailure { Log.w(TAG, "Could not register pusher", it) } }
+        scope.launch { runCatching { registerPusher() }.onFailure { AppLog.w(TAG, "Could not register pusher", it) } }
     }
 
     /** Tells the homeserver where to send pushes: the Matrix gateway of the UnifiedPush server (ntfy). */
@@ -570,7 +572,7 @@ class Messenger(
     }
 
     private suspend fun startSync() {
-        runCatching { ensureSyncService()?.start() }.onFailure { Log.w(TAG, "Sync did not start", it) }
+        runCatching { ensureSyncService()?.start() }.onFailure { AppLog.w(TAG, "Sync did not start", it) }
     }
 
     private suspend fun ensureSyncService(): SyncService? = clientMutex.withLock {
@@ -634,7 +636,7 @@ class Messenger(
             _problem.value = null
             received.get() - before
         }.onFailure {
-            Log.w(TAG, "Sync failed", it)
+            AppLog.w(TAG, "Sync failed", it)
             _problem.value = explain(it)
         }
     }
@@ -941,7 +943,7 @@ class Messenger(
             itemIds.values.forEach { db.setStatus(it, Item.STATUS_FAILED) }
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Sending snap failed", e)
+            AppLog.w(TAG, "Sending snap failed", e)
             itemIds.values.forEach { db.setStatus(it, Item.STATUS_FAILED) }
             _problem.value = "Snap nicht gesendet: ${explain(e)}"
         } finally {
@@ -1019,7 +1021,7 @@ class Messenger(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Redaction failed, will retry", e)
+                AppLog.w(TAG, "Redaction failed, will retry", e)
                 return
             }
         }
@@ -1112,7 +1114,7 @@ class Messenger(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Timeline for $roomId failed", e)
+                AppLog.w(TAG, "Timeline for $roomId failed", e)
                 watchers.remove(roomId, this)
             } finally {
                 ready.complete(Unit)
@@ -1182,7 +1184,7 @@ class Messenger(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Could not process ${event.eventId}", e)
+                AppLog.w(TAG, "Could not process ${event.eventId}", e)
                 false
             }
             if (done) {
@@ -1366,7 +1368,6 @@ class Messenger(
             if (sdkReady) return
             synchronized(this) {
                 if (sdkReady) return
-                val debug = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
                 // HTTPS certificate checks use Android's trust store; the native side needs the
                 // app context for that, before anything else (see org.matrix.rustsdk.Android).
                 System.loadLibrary("matrix_sdk_ffi")
@@ -1374,16 +1375,24 @@ class Messenger(
                 runCatching {
                     initPlatform(
                         TracingConfiguration(
-                            logLevel = if (debug) LogLevel.INFO else LogLevel.WARN,
+                            // INFO also in release builds while this is a test version: needed to find problems.
+                            logLevel = LogLevel.INFO,
                             traceLogPacks = emptyList(),
                             extraTargets = emptyList(),
                             writeToStdoutOrSystem = true,
-                            writeToFiles = null,
+                            // Kept on the phone for the diagnostics report in the settings.
+                            writeToFiles = TracingFileConfiguration(
+                                path = java.io.File(io.github.oberlellek.snapcrack.AppLog.directory(context), "sdk").apply { mkdirs() }.path,
+                                filePrefix = "sdk",
+                                fileSuffix = "log",
+                                maxTotalSizeBytes = 8uL * 1024uL * 1024uL,
+                                maxAgeSeconds = 3uL * 24uL * 60uL * 60uL,
+                            ),
                             sentryConfig = null,
                         ),
                         false,
                     )
-                }.onFailure { Log.w(TAG, "SDK platform setup failed", it) }
+                }.onFailure { AppLog.w(TAG, "SDK platform setup failed", it) }
                 sdkReady = true
             }
         }

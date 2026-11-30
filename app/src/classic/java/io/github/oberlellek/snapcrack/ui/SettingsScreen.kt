@@ -74,6 +74,8 @@ fun SettingsScreen(messenger: Messenger, onBack: () -> Unit, onAccountDeleted: (
             SectionTitle("App")
             Info("Version", BuildConfigInfo.versionName)
 
+            DiagnosticsSection()
+
             SectionTitle("Gefahrenzone")
             error?.let { Text(it, color = Color(0xFFFF6B6B), modifier = Modifier.padding(horizontal = 16.dp)) }
             TextButton(onClick = { confirmDelete = true }, modifier = Modifier.padding(horizontal = 8.dp)) {
