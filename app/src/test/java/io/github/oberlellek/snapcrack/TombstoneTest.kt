@@ -53,6 +53,8 @@ class TombstoneTest {
                     fixed64(6)
                     message(4, frame("matrix_sdk::something::crash", "/data/app/x/lib/arm64/libmatrix_sdk_ffi.so"))
                     message(4, frame("ffi_call", "/data/app/x/lib/arm64/libjnidispatch.so"))
+                    // Libraries loaded straight from the APK: no name, only the APK and the build ID.
+                    message(4) { int(1, 0x1ce5948); string(6, "/data/app/~~a==/x-b==/base.apk"); string(8, "2ada34f51c2a8de418ca0d8b5784d75d192387fb") }
                 }
             }
             .message(18) {
@@ -67,6 +69,7 @@ class TombstoneTest {
         assertTrue(text, text.contains("Abgestürzter Thread: tokio-runtime-w (25001)"))
         assertTrue(text, text.contains("#00 pc 0000000000001234  libmatrix_sdk_ffi.so (matrix_sdk::something::crash+16)"))
         assertTrue(text, text.contains("#01 pc 0000000000001234  libjnidispatch.so (ffi_call+16)"))
+        assertTrue(text, text.contains("#02 pc 0000000001ce5948  base.apk[2ada34f5]"))
         assertTrue(text, !text.contains("CXCP-BG-02"))
         assertTrue(text, text.contains("E org.matrix.rust.sdk: panicked at something"))
     }

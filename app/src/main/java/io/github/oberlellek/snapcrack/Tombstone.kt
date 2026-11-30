@@ -46,7 +46,11 @@ object Tombstone {
         }
     }
 
-    private class Frame(val relPc: Long, val function: String, val offset: Long, val file: String)
+    private class Frame(val relPc: Long, val function: String, val offset: Long, val file: String, val buildId: String) {
+        /** Libraries inside the APK all show up as "base.apk"; their build ID tells them apart. */
+        val location: String
+            get() = file.substringAfterLast('/') + if (file.endsWith(".apk") && buildId.isNotEmpty()) "[${buildId.take(8)}]" else ""
+    }
     private class Thread(val id: Long, val name: String, val frames: List<Frame>)
     private class Log(val tid: Long, val priority: Int, val tag: String, val message: String)
 
@@ -83,7 +87,7 @@ object Tombstone {
             appendLine("Abgestürzter Thread: ${crashed?.name ?: "?"} ($tid)")
             crashed?.frames?.take(40)?.forEachIndexed { i, f ->
                 val fn = if (f.function.isNotEmpty()) " (${f.function}+${f.offset})" else ""
-                appendLine("  #%02d pc %016x  %s%s".format(i, f.relPc, f.file.substringAfterLast('/'), fn))
+                appendLine("  #%02d pc %016x  %s%s".format(i, f.relPc, f.location, fn))
             }
             if (logs.isNotEmpty()) {
                 appendLine("Letzte Log-Zeilen:")
@@ -146,6 +150,7 @@ object Tombstone {
         var function = ""
         var offset = 0L
         var file = ""
+        var buildId = ""
         while (r.hasMore()) {
             val (field, wire) = r.tag()
             when {
@@ -153,10 +158,11 @@ object Tombstone {
                 field == 4 && wire == 2 -> function = r.string()
                 field == 5 && wire == 0 -> offset = r.varint()
                 field == 6 && wire == 2 -> file = r.string()
+                field == 8 && wire == 2 -> buildId = r.string()
                 else -> r.skip(wire)
             }
         }
-        return Frame(relPc, function, offset, file)
+        return Frame(relPc, function, offset, file, buildId)
     }
 
     private fun logBuffer(r: Reader): List<Log> {

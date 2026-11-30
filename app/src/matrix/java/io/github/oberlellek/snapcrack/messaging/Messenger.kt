@@ -158,6 +158,15 @@ class Messenger(
     @Volatile private var subscribedRooms: Set<String> = emptySet()
     /** Room ID -> listener for changes of that room (e.g. the friend joined or left). */
     private val roomInfoHandles = ConcurrentHashMap<String, TaskHandle>()
+    /** Room ID -> our membership in it and since when (wall clock, ms); see [SETTLE_MS]. */
+    private val roomStates = ConcurrentHashMap<String, Pair<Membership, Long>>()
+    /** Rooms that were already in the local store when the client was set up: settled from the start. */
+    @Volatile private var storedRooms: Set<String> = emptySet()
+    /** The last [reconcile] left out rooms that are still settling; another one is scheduled. */
+    @Volatile private var roomsSettling = false
+    private var settleJob: kotlinx.coroutines.Job? = null
+    /** User ID -> when this device sent them a friend request. */
+    private val recentRequests = ConcurrentHashMap<String, Long>()
 
     private val clientMutex = Mutex()
     private val verifierMutex = Mutex()
@@ -340,6 +349,9 @@ class Messenger(
     private fun deviceName() = "Snapcrack · ${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
 
     private suspend fun attach(c: Client, serverUrl: String) {
+        // Before the sync runs: what is stored now is fully set up in the SDK (see SETTLE_MS).
+        storedRooms = runCatching { c.rooms().map { it.id() }.toSet() }.getOrDefault(emptySet())
+        roomStates.clear()
         client = c
         _account.value = MatrixAccount(serverUrl, c.userId(), c.deviceId())
         val encryption = c.encryption()
@@ -486,6 +498,9 @@ class Messenger(
         roomInfoHandles.clear()
         subscribedRooms = emptySet()
         peerRooms.clear()
+        roomStates.clear()
+        storedRooms = emptySet()
+        roomsSettling = false
         retries.clear()
         roomList = null
         syncService = null
@@ -705,6 +720,13 @@ class Messenger(
                 service.start()
                 withTimeoutOrNull(20_000) { roomListState.first { it == RoomListServiceState.RUNNING } }
                 reconcile()
+                // A room that just appeared (e.g. the friend request that caused this push) is
+                // left alone for a moment, see SETTLE_MS; wait for it.
+                val settleUntil = System.currentTimeMillis() + SETTLE_MS + 5_000
+                while (roomsSettling && System.currentTimeMillis() < settleUntil) {
+                    delay(500)
+                    reconcile()
+                }
                 // Timelines open asynchronously; wait for them before deciding that nothing came in.
                 withTimeoutOrNull(15_000) { watchers.values.toList().forEach { it.ready.await() } }
                 watchers.values.forEach { it.catchUp() }
@@ -784,9 +806,21 @@ class Messenger(
         val outgoing = mutableListOf<FriendRequestJson>()
         val friendRooms = mutableMapOf<String, Room>()
         val rooms = c.rooms()
+        val now = System.currentTimeMillis()
+        val settling = mutableSetOf<String>()
         for (room in rooms) {
+            val id = room.id()
+            val membership = room.membership()
+            val seen = roomStates[id]
+            if (seen == null || seen.first != membership) {
+                roomStates[id] = membership to if (seen == null && id in storedRooms) 0L else now
+            }
+            if (now - roomStates.getValue(id).second < SETTLE_MS) {
+                settling += id
+                continue
+            }
             watchRoomInfo(room)
-            when (room.membership()) {
+            when (membership) {
                 Membership.INVITED -> {
                     val inviter = runCatching { room.inviter() }.getOrNull()?.userId ?: continue
                     incoming += request(room.id(), inviter)
@@ -827,11 +861,13 @@ class Messenger(
                 scope.launch { watcher.start() }
             }
         }
-        // Friendship ended (by either side): the whole chat goes, on all devices.
-        existing.values.filter { it.userId !in friendRooms }.forEach { purgePeer(it.userId) }
+        // Friendship ended (by either side): the whole chat goes, on all devices. Rooms that are
+        // still settling are decided about later.
+        val undecided = peerRooms.filterValues { it in settling }.keys
+        existing.values.filter { it.userId !in friendRooms && it.userId !in undecided }.forEach { purgePeer(it.userId) }
         val active = friendRooms.values.map { it.id() }.toSet()
-        watchers.keys.filter { it !in active }.forEach { watchers.remove(it)?.stop() }
-        peerRooms.entries.removeIf { it.value !in active }
+        watchers.keys.filter { it !in active && it !in settling }.forEach { watchers.remove(it)?.stop() }
+        peerRooms.entries.removeIf { it.value !in active && it.value !in settling }
 
         // Full timelines (not just the latest event) for all friends' rooms.
         if (active != subscribedRooms) {
@@ -841,6 +877,15 @@ class Messenger(
         }
         val known = rooms.map { it.id() }.toSet()
         roomInfoHandles.keys.filter { it !in known }.forEach { roomInfoHandles.remove(it)?.cancel() }
+        roomStates.keys.removeIf { it !in known }
+        roomsSettling = settling.isNotEmpty()
+        if (settling.isNotEmpty() && settleJob?.isActive != true) {
+            AppLog.i(TAG, "Leaving ${settling.size} new room(s) alone for a moment")
+            settleJob = scope.launch {
+                delay(SETTLE_MS + 250)
+                scheduleReconcile()
+            }
+        }
 
         _requests.value = FriendsResponse(friends = emptyList(), incoming = incoming, outgoing = outgoing)
         changed()
@@ -880,6 +925,9 @@ class Messenger(
         }
         if (db.friend(userId) != null) return@attempt "Ihr seid schon befreundet"
         if (_requests.value?.outgoing?.any { it.user.userId == userId } == true) return@attempt "Anfrage ist schon gesendet"
+        // A request sent a moment ago is not in the list yet (its room is still settling).
+        val sentAt = recentRequests[userId]
+        if (sentAt != null && System.currentTimeMillis() - sentAt < 2 * SETTLE_MS) return@attempt "Anfrage ist schon gesendet"
         try {
             c.getProfile(userId)
         } catch (e: ClientException) {
@@ -902,6 +950,7 @@ class Messenger(
                 isSpace = false,
             ),
         )
+        recentRequests[userId] = System.currentTimeMillis()
         reconcile()
         "Anfrage gesendet"
     }
@@ -1476,6 +1525,14 @@ class Messenger(
                 sdkReady = true
             }
         }
+        /**
+         * How long a room that just appeared here (a friend request was sent or received, a
+         * request was accepted) is left alone before the app reads its members, opens its
+         * timeline or subscribes to it. Right after creating or joining a room, and when an
+         * invite arrives, the SDK has not finished setting the room up yet; calling into such a
+         * room crashed the app in native code (also seen by others: matrix-rust-sdk issue 7265).
+         */
+        private const val SETTLE_MS = 5_000L
         private const val PUSH_PREFS = "matrix_push"
         private const val WAKE_EVENT = "io.github.oberlellek.snapcrack.wake"
         private const val NOT_READY = "Die Verschlüsselung wird noch eingerichtet, bitte gleich nochmal versuchen"
