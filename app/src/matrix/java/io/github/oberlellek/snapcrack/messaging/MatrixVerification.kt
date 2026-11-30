@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -64,6 +65,19 @@ class MatrixVerification(
 
     init {
         controller.setDelegate(this)
+        // While a comparison is running, keep the SDK's queued messages moving (see onStep).
+        scope.launch {
+            _state.collectLatest { state ->
+                val active = state is Verification.Waiting || state is Verification.Incoming ||
+                    state == Verification.Starting || state is Verification.Compare || state == Verification.Confirmed
+                if (active) {
+                    repeat(120) { // at most 5 minutes
+                        onStep()
+                        delay(2_500)
+                    }
+                }
+            }
+        }
     }
 
     fun requestOwnDevice() = request(ownDevice = true) { controller.requestDeviceVerification() }
@@ -114,7 +128,6 @@ class MatrixVerification(
         run("Annehmen fehlgeschlagen") {
             controller.acknowledgeVerificationRequest(details.senderProfile.userId, details.flowId)
             controller.acceptVerificationRequest()
-            onStep()
         }
     }
 
@@ -127,13 +140,6 @@ class MatrixVerification(
         _state.value = Verification.Confirmed
         run("Bestätigen fehlgeschlagen") {
             controller.approveVerification()
-            // The last messages (MAC, done) go back and forth without further callbacks here:
-            // keep them moving until the comparison is finished.
-            repeat(20) {
-                onStep()
-                delay(3_000)
-                if (_state.value != Verification.Confirmed) return@run
-            }
         }
     }
 
@@ -187,24 +193,15 @@ class MatrixVerification(
         resendJob?.cancel()
         _state.value = Verification.Starting
         // The side that asked starts the emoji comparison.
-        if (requestedByUs) {
-            run("Emoji-Vergleich konnte nicht starten") {
-                controller.startSasVerification()
-                onStep()
-            }
-        } else {
-            onStep()
-        }
+        if (requestedByUs) run("Emoji-Vergleich konnte nicht starten") { controller.startSasVerification() }
     }
 
     override fun didStartSasVerification() {
         AppLog.i(TAG, "emoji comparison started")
-        onStep()
         if (_state.value !is Verification.Compare) _state.value = Verification.Starting
     }
 
     override fun didReceiveVerificationData(data: SessionVerificationData) {
-        onStep()
         _state.value = when (data) {
             is SessionVerificationData.Emojis -> Verification.Compare(
                 data.emojis.mapIndexed { i, emoji ->

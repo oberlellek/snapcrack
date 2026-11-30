@@ -638,18 +638,17 @@ class Messenger(
     private var nudgeJob: kotlinx.coroutines.Job? = null
 
     /**
-     * Restarts the sync so the SDK sends what it has queued (verification steps between friends)
-     * now instead of after its current long poll. Bundles several calls within a short time.
+     * Wakes this device's encryption sync, so the SDK sends what it has queued (verification steps
+     * between friends) now instead of after its current long poll of up to 30 s: an empty message
+     * to this very device ends that poll. Several calls within a short time are bundled.
      */
     private fun nudgeEncryptionSync() {
         if (nudgeJob?.isActive == true) return
         nudgeJob = scope.launch {
-            delay(300)
-            val service = syncService ?: return@launch
-            runCatching {
-                service.stop()
-                service.start()
-            }.onFailure { AppLog.w(TAG, "Sync restart failed", it) }
+            delay(200)
+            val account = _account.value ?: return@launch
+            runCatching { rest().sendToDevice(account.userId, account.deviceId, WAKE_EVENT) }
+                .onFailure { AppLog.w(TAG, "Could not wake the sync", it) }
         }
     }
 
@@ -1451,6 +1450,7 @@ class Messenger(
             }
         }
         private const val PUSH_PREFS = "matrix_push"
+        private const val WAKE_EVENT = "io.github.oberlellek.snapcrack.wake"
         private const val NOT_READY = "Die Verschlüsselung wird noch eingerichtet, bitte gleich nochmal versuchen"
 
         /** Receipt reference for screenshots of the chat itself (not of a snap). */

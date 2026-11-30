@@ -95,6 +95,11 @@ class MatrixRestTest {
         authed.deleteDevice("PHONE2", userId, password)
         assertEquals(listOf("PHONE1"), authed.devices().map { it.id })
 
+        // Waking the own device's sync: an empty to-device message is accepted.
+        authed.sendToDevice(userId, "PHONE1", "io.github.oberlellek.snapcrack.wake")
+        // A brand-new account has no cross-signing identity until a client creates one.
+        assertEquals(false, authed.hasCrossSigningIdentity(userId))
+
         // Without an own gateway the public UnifiedPush gateway is used.
         assertEquals(MatrixRest.PUBLIC_GATEWAY, rest.pushGateway("http://127.0.0.1:9/upTopic?up=1"))
     }

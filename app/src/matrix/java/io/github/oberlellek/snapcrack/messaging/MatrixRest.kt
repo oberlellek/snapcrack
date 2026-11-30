@@ -118,6 +118,17 @@ class MatrixRest(serverUrl: String, private val accessToken: () -> String? = { n
         uia("DELETE", path, buildJsonObject {}, auth)?.let { throw IOException("Gerät nicht abgemeldet") }
     }
 
+    /**
+     * Sends an empty (unencrypted) to-device message to one device. Used to wake this device's own
+     * encryption sync, which then sends what the SDK has queued.
+     */
+    suspend fun sendToDevice(userId: String, deviceId: String, eventType: String) {
+        val body = buildJsonObject {
+            putJsonObject("messages") { putJsonObject(userId) { putJsonObject(deviceId) {} } }
+        }
+        call("PUT", "_matrix/client/v3/sendToDevice/${encode(eventType)}/${java.util.UUID.randomUUID()}", body)
+    }
+
     /** Does the account have a cross-signing identity (master key) on the server? */
     suspend fun hasCrossSigningIdentity(userId: String): Boolean {
         val body = buildJsonObject { putJsonObject("device_keys") { put(userId, kotlinx.serialization.json.JsonArray(emptyList())) } }
