@@ -406,7 +406,7 @@ class Messenger(
         val c = client ?: return null
         return verifierMutex.withLock {
             verifier ?: try {
-                MatrixVerification(scope, c.getSessionVerificationController(), c.userId(), _verification).also { verifier = it }
+                MatrixVerification(scope, c.getSessionVerificationController(), c.userId(), _verification, ::nudgeEncryptionSync).also { verifier = it }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -633,6 +633,24 @@ class Messenger(
         synchronized(handles) { handles += entries.entriesStream() }
         syncService = service
         service
+    }
+
+    private var nudgeJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * Restarts the sync so the SDK sends what it has queued (verification steps between friends)
+     * now instead of after its current long poll. Bundles several calls within a short time.
+     */
+    private fun nudgeEncryptionSync() {
+        if (nudgeJob?.isActive == true) return
+        nudgeJob = scope.launch {
+            delay(300)
+            val service = syncService ?: return@launch
+            runCatching {
+                service.stop()
+                service.start()
+            }.onFailure { AppLog.w(TAG, "Sync restart failed", it) }
+        }
     }
 
     fun syncNow() {

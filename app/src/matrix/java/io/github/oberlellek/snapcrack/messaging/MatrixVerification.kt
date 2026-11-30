@@ -47,6 +47,12 @@ class MatrixVerification(
     private val controller: SessionVerificationController,
     private val ownUserId: String,
     private val _state: MutableStateFlow<Verification?>,
+    /**
+     * Called after every step. Between friends the steps are messages in their chat, which the
+     * SDK only sends between two rounds of its encryption sync (up to 30 s apart); this lets the
+     * Messenger send them right away.
+     */
+    private val onStep: () -> Unit = {},
 ) : SessionVerificationControllerDelegate {
     val state: StateFlow<Verification?> = _state
 
@@ -108,6 +114,7 @@ class MatrixVerification(
         run("Annehmen fehlgeschlagen") {
             controller.acknowledgeVerificationRequest(details.senderProfile.userId, details.flowId)
             controller.acceptVerificationRequest()
+            onStep()
         }
     }
 
@@ -118,7 +125,16 @@ class MatrixVerification(
 
     fun confirm() {
         _state.value = Verification.Confirmed
-        run("Bestätigen fehlgeschlagen") { controller.approveVerification() }
+        run("Bestätigen fehlgeschlagen") {
+            controller.approveVerification()
+            // The last messages (MAC, done) go back and forth without further callbacks here:
+            // keep them moving until the comparison is finished.
+            repeat(20) {
+                onStep()
+                delay(3_000)
+                if (_state.value != Verification.Confirmed) return@run
+            }
+        }
     }
 
     fun mismatch() {
@@ -171,15 +187,24 @@ class MatrixVerification(
         resendJob?.cancel()
         _state.value = Verification.Starting
         // The side that asked starts the emoji comparison.
-        if (requestedByUs) run("Emoji-Vergleich konnte nicht starten") { controller.startSasVerification() }
+        if (requestedByUs) {
+            run("Emoji-Vergleich konnte nicht starten") {
+                controller.startSasVerification()
+                onStep()
+            }
+        } else {
+            onStep()
+        }
     }
 
     override fun didStartSasVerification() {
         AppLog.i(TAG, "emoji comparison started")
+        onStep()
         if (_state.value !is Verification.Compare) _state.value = Verification.Starting
     }
 
     override fun didReceiveVerificationData(data: SessionVerificationData) {
+        onStep()
         _state.value = when (data) {
             is SessionVerificationData.Emojis -> Verification.Compare(
                 data.emojis.mapIndexed { i, emoji ->

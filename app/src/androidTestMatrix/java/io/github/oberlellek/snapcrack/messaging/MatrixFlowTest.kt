@@ -96,11 +96,12 @@ class MatrixFlowTest {
         until("Ben is asked") { ben.verification.value is Verification.Incoming }
         assertFalse((ben.verification.value as Verification.Incoming).ownDevice)
         ben.acceptVerification()
-        until("both compare emojis") { anna.verification.value is Verification.Compare && ben.verification.value is Verification.Compare }
+        until("both compare emojis", timeoutMs = 20_000) { anna.verification.value is Verification.Compare && ben.verification.value is Verification.Compare }
         assertEquals((anna.verification.value as Verification.Compare).emojis, (ben.verification.value as Verification.Compare).emojis)
         anna.confirmEmojis()
         ben.confirmEmojis()
-        until("friend verification done") { anna.verification.value == Verification.Done && ben.verification.value == Verification.Done }
+        // Each step used to wait for the SDK's 30 s long poll (60-90 s in total); now it is quick.
+        until("friend verification done", timeoutMs = 20_000) { anna.verification.value == Verification.Done && ben.verification.value == Verification.Done }
         anna.dismissVerification()
         ben.dismissVerification()
         until("they trust each other") { anna.db.friend(benId)?.verified == true && ben.db.friend(annaId)?.verified == true }
