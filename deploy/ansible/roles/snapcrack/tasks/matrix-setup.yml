@@ -1,11 +1,16 @@
 # Runs after the containers are up: restart Synapse on config changes, make sure the admin
 # account exists, and keep exactly one registration token (the configured one). Imported from main.yml.
 
+# Only if Synapse was already running with the old configuration; a container that compose
+# just created has read the new one.
 - name: Restart Synapse after configuration changes
   ansible.builtin.command:
     cmd: docker compose restart synapse
     chdir: "{{ snapcrack_dir }}"
-  when: snapcrack_synapse_config.changed
+  when:
+    - snapcrack_synapse_config.changed
+    - (compose_before.stdout_lines | default([]) | select('match', '^snapcrack-synapse-1 ') | list)
+      == (compose_after.stdout_lines | select('match', '^snapcrack-synapse-1 ') | list)
 
 - name: Wait until Synapse answers
   ansible.builtin.uri:
@@ -24,6 +29,10 @@
       http://localhost:8008
     chdir: "{{ snapcrack_dir }}"
   register: synapse_admin
+  # Right after (re)starting, Synapse may answer /health before registration works.
+  until: synapse_admin.rc == 0 or 'already taken' in (synapse_admin.stdout + synapse_admin.stderr)
+  retries: 10
+  delay: 3
   changed_when: synapse_admin.rc == 0
   failed_when: synapse_admin.rc != 0 and 'already taken' not in (synapse_admin.stdout + synapse_admin.stderr)
   no_log: true
