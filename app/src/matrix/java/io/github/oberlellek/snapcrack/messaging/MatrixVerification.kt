@@ -75,6 +75,12 @@ class MatrixVerification(
                         onStep()
                         delay(2_500)
                     }
+                } else if (state == Verification.Done) {
+                    // Our last message ("done") may still be queued; the other side waits for it.
+                    repeat(4) {
+                        onStep()
+                        delay(2_500)
+                    }
                 }
             }
         }
