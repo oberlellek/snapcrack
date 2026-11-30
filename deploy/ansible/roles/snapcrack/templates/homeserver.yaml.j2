@@ -1,0 +1,96 @@
+# Managed by Ansible (deploy/ansible, role "snapcrack"). Manual changes will be overwritten.
+# Synapse for the "Snapcrack Matrix" test version: closed (no federation), registration only
+# with a token, and everything on the server is deleted after {{ snapcrack_matrix_retention_days }} days.
+
+server_name: "{{ snapcrack_matrix_server_name }}"
+public_baseurl: "https://{{ snapcrack_matrix_domain }}/"
+pid_file: /data/homeserver.pid
+signing_key_path: /data/signing.key
+media_store_path: /data/media_store
+log_config: /data/log.config
+report_stats: false
+enable_metrics: false
+
+listeners:
+  # Only the client API. Without the federation resource no other server can talk to this one.
+  - port: 8008
+    type: http
+    tls: false
+    bind_addresses: ["0.0.0.0"]
+    x_forwarded: true
+    resources:
+      - names: [client]
+        compress: false
+
+database:
+  name: psycopg2
+  args:
+    user: synapse
+    password: "{{ snapcrack_matrix_secrets.postgres_password }}"
+    dbname: synapse
+    host: matrix-db
+    cp_min: 2
+    cp_max: 10
+
+macaroon_secret_key: "{{ snapcrack_matrix_secrets.macaroon_secret_key }}"
+form_secret: "{{ snapcrack_matrix_secrets.form_secret }}"
+registration_shared_secret: "{{ snapcrack_matrix_secrets.registration_shared_secret }}"
+
+# --- Closed server: no federation, no public rooms, no guests ---
+federation_domain_whitelist: []
+trusted_key_servers: []
+suppress_key_server_warning: true
+allow_public_rooms_over_federation: false
+allow_public_rooms_without_auth: false
+allow_guest_access: false
+require_auth_for_profile_requests: true
+user_directory:
+  enabled: false
+presence:
+  enabled: false
+url_preview_enabled: false
+enable_3pid_changes: false
+enable_set_avatar_url: false
+
+# --- Accounts: only with a registration token (the Ansible role creates one) ---
+enable_registration: true
+registration_requires_token: true
+password_config:
+  enabled: true
+  policy:
+    enabled: true
+    minimum_length: 8
+
+# --- Encryption: every room is end-to-end encrypted ---
+encryption_enabled_by_default_for_room_type: all
+
+# --- Deleting data ---
+# Messages (encrypted on the server anyway) are purged after the retention period.
+retention:
+  enabled: true
+  default_policy:
+    min_lifetime: 1h
+    max_lifetime: {{ snapcrack_matrix_retention_days }}d
+  allowed_lifetime_min: 1h
+  allowed_lifetime_max: {{ snapcrack_matrix_retention_days }}d
+  purge_jobs:
+    - interval: 1h
+# A viewed snap is redacted by the app; the original event is removed from the database soon after.
+redaction_retention_period: 5m
+# Uploaded (encrypted) media files are deleted after the retention period.
+media_retention:
+  local_media_lifetime: {{ snapcrack_matrix_retention_days }}d
+  remote_media_lifetime: 1d
+forget_rooms_on_leave: true
+user_ips_max_age: {{ snapcrack_matrix_retention_days }}d
+max_upload_size: {{ snapcrack_matrix_max_upload_mb }}M
+dynamic_thumbnails: false
+
+# --- Push (UnifiedPush through the own ntfy) ---
+push:
+  # Pushes only say "something happened"; content and sender names never leave the server.
+  include_content: false
+# Synapse refuses to connect to private addresses. The ntfy domain points to the Docker host
+# (extra_hosts in docker-compose.yml), so that one address is allowed.
+ip_range_whitelist:
+  - "{{ snapcrack_matrix_docker_host_ip }}/32"

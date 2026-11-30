@@ -72,6 +72,10 @@ jobs:
           snapcrack_ntfy_enabled: true
           snapcrack_ntfy_domain: push.example.org
           snapcrack_ntfy_cert_name: example.org
+          snapcrack_matrix_enabled: true
+          snapcrack_matrix_domain: matrix.example.org
+          snapcrack_matrix_cert_name: example.org
+          snapcrack_matrix_registration_token: "ci-registration-token"
           VARS
           ansible-playbook -i /tmp/roletest/inventory.ini snapcrack.yml --tags nginx
           site=/etc/nginx/sites-available/snapcrack.conf
@@ -79,11 +83,21 @@ jobs:
           grep -q 'server_name push.example.org' $site    # group_vars override role defaults
           if grep -q 'listen 443' $site; then echo 'HTTPS enabled without certificate'; exit 1; fi
 
+          # A test CA, so that Synapse (and the smoke test) can verify the certificates like real ones.
+          mkdir -p /tmp/ca && cd /tmp/ca
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=Snapcrack CI CA" \
+            -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
+            -keyout ca.key -out ca.crt 2> /dev/null
           for name in snap.example.org example.org; do
+            if [ $name = example.org ]; then san="DNS:push.example.org,DNS:matrix.example.org"; else san="DNS:$name"; fi
+            openssl req -newkey rsa:2048 -nodes -subj "/CN=$name" -keyout $name.key -out $name.csr 2> /dev/null
+            printf 'subjectAltName=%s\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nauthorityKeyIdentifier=keyid\n' "$san" > $name.ext
+            openssl x509 -req -in $name.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 1 -extfile $name.ext -out $name.crt 2> /dev/null
             sudo mkdir -p /etc/letsencrypt/live/$name
-            sudo openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$name" \
-              -keyout /etc/letsencrypt/live/$name/privkey.pem -out /etc/letsencrypt/live/$name/fullchain.pem 2> /dev/null
+            sudo cp $name.key /etc/letsencrypt/live/$name/privkey.pem
+            cat $name.crt ca.crt | sudo tee /etc/letsencrypt/live/$name/fullchain.pem > /dev/null
           done
+          cd - > /dev/null
           sudo mkdir -p /etc/letsencrypt/renewal-hooks/deploy
           ansible-playbook -i /tmp/roletest/inventory.ini snapcrack.yml --tags nginx
           grep -q 'proxy_pass http://127.0.0.1:9087' $site
@@ -128,6 +142,11 @@ jobs:
         working-directory: deploy/ansible
         run: |
           pkill -f "http.server 8088" || true
+          # Synapse must trust the CI test CA to deliver pushes to https://push.example.org.
+          sudo mkdir -p /opt/snapcrack
+          cat /etc/ssl/certs/ca-certificates.crt /tmp/ca/ca.crt > /tmp/ca/bundle.pem
+          printf 'services:\n  synapse:\n    volumes: ["/tmp/ca/bundle.pem:/etc/ssl/ci-bundle.pem:ro"]\n    environment: {SSL_CERT_FILE: /etc/ssl/ci-bundle.pem}\n' \
+            | sudo tee /opt/snapcrack/docker-compose.override.yml > /dev/null
           ansible-playbook -i /tmp/roletest/inventory.ini snapcrack.yml --tags server
           sudo grep -q 'SNAPCRACK_PUSH_INTERNAL=push.example.org=http://ntfy:80' /opt/snapcrack/server.env
 
@@ -150,3 +169,19 @@ jobs:
 
           (cd /opt/snapcrack && sudo docker compose logs server) | tee /tmp/server.log
           if grep -q 'push failed' /tmp/server.log; then echo "push failed"; exit 1; fi
+
+      # Matrix test version: Synapse from the same deployment, through nginx, closed to the outside,
+      # and pushes from Synapse reach the own ntfy (through nginx on this host).
+      - name: End-to-end check of the Matrix homeserver
+        run: |
+          python3 deploy/tests/matrix_smoke.py --homeserver https://matrix.example.org --token ci-registration-token \
+            --ntfy-public https://push.example.org --ntfy-local http://127.0.0.1:8088 --cafile /tmp/ca/ca.crt \
+            --resolve matrix.example.org:127.0.0.1 --resolve push.example.org:127.0.0.1
+          curl -fsS --cacert /tmp/ca/ca.crt --resolve matrix.example.org:443:127.0.0.1 https://matrix.example.org/.well-known/matrix/client
+          # A second run changes nothing (secrets, signing key, token and config stay).
+          ansible-playbook -i /tmp/roletest/inventory.ini snapcrack.yml --tags server | tee /tmp/second-server-run.txt
+          grep -q 'changed=0' /tmp/second-server-run.txt
+
+      - name: Container logs
+        if: failure()
+        run: cd /opt/snapcrack && sudo docker compose logs --tail 200

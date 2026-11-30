@@ -5,9 +5,12 @@
       - snapcrack_domain is defined and snapcrack_domain | length > 0
       - snapcrack_invite_code is defined and snapcrack_invite_code | length >= 8
       - not snapcrack_ntfy_enabled | bool or snapcrack_ntfy_domain | length > 0
+      - not snapcrack_matrix_enabled | bool or snapcrack_matrix_domain | length > 0
+      - not snapcrack_matrix_enabled | bool or snapcrack_matrix_registration_token is match('^[A-Za-z0-9._~-]{8,64}$')
     fail_msg: >-
-      Set snapcrack_domain and snapcrack_invite_code (>= 8 characters), and snapcrack_ntfy_domain
-      if ntfy is enabled. See vars.example.yml.
+      Set snapcrack_domain and snapcrack_invite_code (>= 8 characters), snapcrack_ntfy_domain
+      if ntfy is enabled, and snapcrack_matrix_domain and snapcrack_matrix_registration_token
+      (8-64 characters: letters, digits, . _ ~ -) if Matrix is enabled. See vars.example.yml.
     quiet: true
 
 # --- Server (Docker Compose) ---
@@ -50,9 +53,11 @@
           # Managed by Ansible.
           SNAPCRACK_PORT={{ snapcrack_port }}
           NTFY_PORT={{ snapcrack_ntfy_port }}
+          MATRIX_PORT={{ snapcrack_matrix_port }}
+          COMPOSE_PROFILES={{ ((['ntfy'] if snapcrack_ntfy_enabled | bool else []) + (['matrix'] if snapcrack_matrix_enabled | bool else [])) | join(',') }}
           {% if snapcrack_ntfy_enabled | bool %}
-          COMPOSE_PROFILES=ntfy
           NTFY_BASE_URL=https://{{ snapcrack_ntfy_domain }}
+          NTFY_HOST={{ snapcrack_ntfy_domain }}
           {% endif %}
 
     - name: Write server settings
@@ -71,6 +76,10 @@
           {% endif %}
       no_log: true
 
+    - name: Prepare the Matrix homeserver
+      ansible.builtin.import_tasks: matrix-config.yml
+      when: snapcrack_matrix_enabled | bool
+
     - name: Build and start containers
       ansible.builtin.command:
         cmd: docker compose up --detach --build --remove-orphans --quiet-pull
@@ -88,6 +97,10 @@
       delay: 2
       when: not ansible_check_mode
 
+    - name: Set up the Matrix homeserver
+      ansible.builtin.import_tasks: matrix-setup.yml
+      when: snapcrack_matrix_enabled | bool and not ansible_check_mode
+
 # --- nginx ---
 
 - name: Configure nginx
@@ -98,7 +111,8 @@
       ansible.builtin.set_fact:
         snapcrack_sites: >-
           {{ [{'domain': snapcrack_domain, 'cert': snapcrack_cert_name}]
-             + ([{'domain': snapcrack_ntfy_domain, 'cert': snapcrack_ntfy_cert_name}] if snapcrack_ntfy_enabled | bool else []) }}
+             + ([{'domain': snapcrack_ntfy_domain, 'cert': snapcrack_ntfy_cert_name}] if snapcrack_ntfy_enabled | bool else [])
+             + ([{'domain': snapcrack_matrix_domain, 'cert': snapcrack_matrix_cert_name}] if snapcrack_matrix_enabled | bool else []) }}
 
     - name: Look for certificates
       ansible.builtin.stat:

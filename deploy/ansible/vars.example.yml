@@ -22,6 +22,17 @@ snapcrack_ntfy_enabled: false
 snapcrack_ntfy_domain: push.example.org
 snapcrack_ntfy_port: 8088
 
+# Matrix homeserver (Synapse + Postgres) for the "Snapcrack Matrix" test version. Closed:
+# no federation, accounts only with the registration token. Needs its own subdomain and certificate.
+snapcrack_matrix_enabled: false
+snapcrack_matrix_domain: matrix.example.org
+# Friends need this token to create an account (8-64 characters: letters, digits, . _ ~ -).
+snapcrack_matrix_registration_token: "change-me-too"
+# Messages and media are deleted from the server after this many days (viewed snaps right away).
+snapcrack_matrix_retention_days: 7
+# snapcrack_matrix_port: 8089
+# snapcrack_matrix_cert_name: matrix.example.org
+
 # --- nginx and certificates ---
 # The role writes /etc/nginx/sites-available/snapcrack.conf (+ link in sites-enabled).
 # Certificates are yours: run certbot yourself, e.g.

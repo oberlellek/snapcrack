@@ -48,3 +48,23 @@ snapcrack_acme_webroot: ""
 
 # Reload nginx after certbot renewed any certificate (script in renewal-hooks/deploy).
 snapcrack_certbot_reload_hook: true
+
+# --- Matrix homeserver (optional, for the "Snapcrack Matrix" test version) ---
+# Synapse + Postgres in the same Compose project, closed (no federation), registration only with
+# the token below. The classic Snapcrack server keeps running unchanged next to it.
+snapcrack_matrix_enabled: false
+snapcrack_matrix_domain: ""
+# Matrix user IDs look like @anna:<server name>. Cannot be changed once accounts exist.
+snapcrack_matrix_server_name: "{{ snapcrack_matrix_domain }}"
+snapcrack_matrix_cert_name: "{{ snapcrack_matrix_domain }}"
+snapcrack_matrix_port: 8089
+# Friends need this token to create an account (like the invite code). Letters, digits and
+# . _ ~ - only, 8 to 64 characters. Changing it revokes the old token.
+snapcrack_matrix_registration_token: ""
+# Messages and uploaded media are deleted from the server after this many days.
+snapcrack_matrix_retention_days: 7
+snapcrack_matrix_max_upload_mb: 200
+# The Docker host as seen from containers ("host-gateway"). Empty: read from the Docker bridge.
+snapcrack_matrix_docker_host_ip: ""
+snapcrack_matrix_log_level: WARNING
+snapcrack_matrix_access_log: false

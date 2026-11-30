@@ -1,0 +1,82 @@
+# Files Synapse and its Postgres need before the containers start. Imported from main.yml.
+
+- name: Create Matrix directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    mode: "0700"
+  loop:
+    - { path: "{{ snapcrack_dir }}/matrix", owner: root }
+    # The Synapse image runs as uid 991, the Postgres (Alpine) image as uid 70.
+    - { path: "{{ snapcrack_dir }}/matrix/data", owner: "991" }
+    - { path: "{{ snapcrack_dir }}/matrix/db", owner: "70" }
+
+# Random secrets, created once on the server and kept there (never in the repo or inventory).
+- name: Create Matrix secrets
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      umask 077
+      python3 -c 'import secrets
+      for k in ("postgres_password", "macaroon_secret_key", "form_secret", "registration_shared_secret", "admin_password"):
+          print(k + ": " + secrets.token_urlsafe(32))' > secrets.yml.tmp
+      mv secrets.yml.tmp secrets.yml
+    chdir: "{{ snapcrack_dir }}/matrix"
+    creates: "{{ snapcrack_dir }}/matrix/secrets.yml"
+
+- name: Read Matrix secrets
+  ansible.builtin.slurp:
+    src: "{{ snapcrack_dir }}/matrix/secrets.yml"
+  register: snapcrack_matrix_secrets_file
+  no_log: true
+
+- name: Remember Matrix secrets
+  ansible.builtin.set_fact:
+    snapcrack_matrix_secrets: "{{ snapcrack_matrix_secrets_file.content | b64decode | from_yaml }}"
+  no_log: true
+
+# Synapse signs events with this key. Same format Synapse itself writes ("ed25519 <id> <seed>").
+- name: Create the Synapse signing key
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      umask 077
+      python3 -c 'import base64, secrets
+      print("ed25519 a_" + secrets.token_hex(2) + " " + base64.b64encode(secrets.token_bytes(32)).decode().rstrip("="))' > signing.key
+      chown 991:991 signing.key
+    chdir: "{{ snapcrack_dir }}/matrix/data"
+    creates: "{{ snapcrack_dir }}/matrix/data/signing.key"
+
+- name: Find the Docker host address seen from containers
+  ansible.builtin.command:
+    cmd: docker network inspect bridge --format '{{ "{{" }} (index .IPAM.Config 0).Gateway {{ "}}" }}'
+  register: snapcrack_docker_bridge
+  changed_when: false
+  when: snapcrack_matrix_docker_host_ip | length == 0
+
+- name: Remember the Docker host address
+  ansible.builtin.set_fact:
+    snapcrack_matrix_docker_host_ip: "{{ snapcrack_docker_bridge.stdout | trim }}"
+  when: snapcrack_matrix_docker_host_ip | length == 0
+
+- name: Write Synapse configuration
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ snapcrack_dir }}/matrix/data/{{ item.dest }}"
+    owner: "991"
+    mode: "0600"
+  loop:
+    - { src: homeserver.yaml.j2, dest: homeserver.yaml }
+    - { src: synapse.log.config.j2, dest: log.config }
+  register: snapcrack_synapse_config
+  no_log: true
+
+- name: Write Postgres settings
+  ansible.builtin.copy:
+    dest: "{{ snapcrack_dir }}/matrix-db.env"
+    mode: "0600"
+    content: |
+      # Managed by Ansible.
+      POSTGRES_PASSWORD={{ snapcrack_matrix_secrets.postgres_password }}
+  no_log: true

@@ -16,6 +16,8 @@ Inhalte, Dateitypen (Foto/Video/Text/Lesebestätigung) und Bilder kann er nicht 
 | [`ansible/snapcrack.yml`](ansible/snapcrack.yml) | Playbook, wendet die Rolle `snapcrack` an |
 | [`ansible/roles/snapcrack/`](ansible/roles/snapcrack) | Idempotentes Deployment inklusive nginx-Site, Standardwerte in `defaults/main.yml` |
 | [`ansible/roles/snapcrack/templates/snapcrack.nginx.conf.j2`](ansible/roles/snapcrack/templates/snapcrack.nginx.conf.j2) | nginx-Reverse-Proxy (TLS, Uploads, Live-Events) |
+| [`ansible/roles/snapcrack/templates/homeserver.yaml.j2`](ansible/roles/snapcrack/templates/homeserver.yaml.j2) | Synapse-Konfiguration für die Matrix-Testversion (optional) |
+| [`tests/matrix_smoke.py`](tests/matrix_smoke.py) | Prüft einen laufenden Matrix-Server von außen (auch in der CI) |
 
 ## Deployment mit Ansible
 
@@ -129,6 +131,54 @@ Push-Domain. Die löst auf dem Server selbst oft zu einer lokalen Adresse wie `1
 und solche Adressen blockt der Server bei Push-Zielen absichtlich.
 
 Ohne ntfy funktioniert die App trotzdem. Neue Snaps kommen dann beim Öffnen der App und über eine Hintergrundabfrage etwa alle 15 bis 30 Minuten.
+
+## Matrix-Homeserver für die Testversion „Snapcrack Matrix“
+
+Optional läuft im selben Compose-Projekt ein eigener Matrix-Server (Synapse + Postgres) für die Matrix-Testversion
+der App. Der klassische Snapcrack-Server bleibt unverändert daneben laufen.
+
+```yaml
+# group_vars/snapcrack.yml
+snapcrack_matrix_enabled: true
+snapcrack_matrix_domain: matrix.example.org
+snapcrack_matrix_registration_token: "langer-zufaelliger-token"   # 8–64 Zeichen: A–Z a–z 0–9 . _ ~ -
+```
+
+Zertifikat wie gewohnt selbst holen, z. B.
+`certbot certonly -d matrix.example.org --dns-cloudflare --dns-cloudflare-credentials <path>`, dann das Playbook laufen lassen.
+
+**Was das Playbook einrichtet**
+
+- Synapse ist **geschlossen**: keine Föderation (kein Federation-Listener, leere Whitelist), keine öffentlichen Räume,
+  keine Gäste, kein Benutzerverzeichnis. Die Admin-API ist nur auf dem Server selbst erreichbar (`127.0.0.1:8089`), nginx
+  reicht nur `/_matrix/…`, `/_synapse/client/…` und `/.well-known/matrix/client` durch.
+- **Konten nur mit Registrierungs-Token.** Das Playbook legt einmalig ein Admin-Konto `snapcrack-admin` an (Passwort
+  zufällig, liegt nur auf dem Server in `/opt/snapcrack/matrix/secrets.yml`) und sorgt damit dafür, dass genau der
+  konfigurierte Token gültig ist. Ändern des Tokens in den Variablen widerruft den alten.
+- **Löschen**: Jeder Raum ist Ende-zu-Ende-verschlüsselt. Die App löscht einen Snap nach dem Ansehen auf dem Server
+  (Redaction; der Original-Datensatz ist nach 5 Minuten weg). Alles andere – Nachrichten und hochgeladene (verschlüsselte)
+  Dateien – löscht Synapse nach `snapcrack_matrix_retention_days` (Standard 7 Tage).
+- **Push** über dein eigenes ntfy: ntfy bringt ein Matrix-Push-Gateway mit (`/_matrix/push/v1/notify`). Synapse erreicht
+  deine Push-Domain über nginx auf demselben Server (`host-gateway` in `docker-compose.yml`), nicht über die öffentliche
+  Adresse. Pushes enthalten keine Inhalte (`include_content: false`), nur „es gibt etwas Neues“.
+- Geheimnisse (Datenbank-Passwort, Schlüssel, Signaturschlüssel) erzeugt das Playbook beim ersten Lauf auf dem Server und
+  lässt sie danach in Ruhe. Weitere Läufe ändern nichts.
+
+**Freunde einladen:** Matrix-Server-Adresse und Registrierungs-Token weitergeben. In der App unter „Konto erstellen“
+eintragen. Weitere Geräte meldet man mit Benutzername und Passwort an und bestätigt sie per Emoji-Vergleich auf einem
+schon angemeldeten Gerät (oder mit dem Wiederherstellungsschlüssel).
+
+**Backups:** Anders als beim klassischen Server hält Synapse Konten, Geräte und (verschlüsselte) Schlüssel-Backups.
+Wer `/opt/snapcrack/matrix` verliert, verliert alle Konten. Für den Test egal, später sichern (`pg_dump` der Datenbank +
+`matrix/data/signing.key`).
+
+Prüfen, ob alles läuft (vom eigenen Rechner aus):
+
+```bash
+python3 deploy/tests/matrix_smoke.py --homeserver https://matrix.example.org --token <token> --ntfy-public https://push.example.org --ntfy-local https://push.example.org
+```
+
+Das legt zwei Test-Konten an, prüft Token-Pflicht, gesperrte Föderation, Verschlüsselung, Push über ntfy und Löschen.
 
 ## Einstellungen des Servers (`server.env`)
 

@@ -74,12 +74,13 @@ jobs:
         env:
           SNAPCRACK_TEST_SERVER: http://127.0.0.1:18080
           SNAPCRACK_TEST_INVITE: ci-integration-invite
-        run: ./gradlew assembleRelease assembleDebug testDebugUnitTest lintDebug
+        # Two versions of the app: "classic" (own server) and the "matrix" test version.
+        run: ./gradlew assembleClassicRelease assembleClassicDebug assembleMatrixRelease testClassicDebugUnitTest testMatrixDebugUnitTest lintClassicDebug lintMatrixDebug
 
       - name: Check that integration tests really ran
         run: |
           for t in ProtocolIntegrationTest MessengerFlowTest; do
-            f=$(ls app/build/test-results/testDebugUnitTest/*$t.xml)
+            f=$(ls app/build/test-results/testClassicDebugUnitTest/*$t.xml)
             grep -q 'skipped="0"' "$f" || { echo "$t was skipped"; cat "$f"; exit 1; }
           done
           tail -5 "$RUNNER_TEMP/server.log"
@@ -95,8 +96,9 @@ jobs:
       - name: Collect APKs
         run: |
           mkdir dist
-          cp app/build/outputs/apk/release/app-release.apk dist/snapcrack.apk
-          cp app/build/outputs/apk/debug/app-debug.apk dist/snapcrack-debug.apk
+          cp app/build/outputs/apk/classic/release/app-classic-release.apk dist/snapcrack.apk
+          cp app/build/outputs/apk/classic/debug/app-classic-debug.apk dist/snapcrack-debug.apk
+          cp app/build/outputs/apk/matrix/release/app-matrix-release.apk dist/snapcrack-matrix.apk
           ls -la dist
 
       - uses: actions/upload-artifact@v7
@@ -119,7 +121,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: lint-report-${{ github.run_number }}
-          path: app/build/reports/lint-results-debug.html
+          path: app/build/reports/lint-results-*.html
           if-no-files-found: ignore
           retention-days: 14
 
@@ -130,8 +132,97 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest-build --yes --cleanup-tag || true
-          gh release create latest-build dist/snapcrack.apk \
+          gh release create latest-build dist/snapcrack.apk dist/snapcrack-matrix.apk \
             --target "$GITHUB_SHA" \
             --prerelease \
             --title "Neuester Build #${{ github.run_number }}" \
-            --notes "Automatisch gebaut aus ${GITHUB_SHA::7}. Installieren: snapcrack.apk auf dem Handy herunterladen und öffnen."
+            --notes "Automatisch gebaut aus ${GITHUB_SHA::7}. Installieren: snapcrack.apk auf dem Handy herunterladen und öffnen. snapcrack-matrix.apk ist die Matrix-Testversion (lässt sich parallel installieren)."
+
+  # The Matrix version end to end: Synapse deployed with the Ansible role (as on the real
+  # server), unit tests against it, then the device test (two friends, snaps, a second device
+  # confirmed by comparing emojis) on an Android emulator.
+  matrix-device-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Install Android SDK packages
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "platforms;android-37.2" "build-tools;37.0.0" > /dev/null
+
+      - name: Deploy Synapse with the Ansible role
+        working-directory: deploy/ansible
+        run: |
+          pipx install ansible-core > /dev/null
+          mkdir -p /tmp/matrixci/group_vars
+          printf '[snapcrack]\nlocalhost ansible_connection=local ansible_python_interpreter=/usr/bin/python3\n' > /tmp/matrixci/inventory.ini
+          cat > /tmp/matrixci/group_vars/snapcrack.yml <<'VARS'
+          snapcrack_domain: snap.example.org
+          snapcrack_invite_code: "ci-invite-code"
+          snapcrack_manage_nginx: false
+          snapcrack_matrix_enabled: true
+          snapcrack_matrix_domain: matrix.example.org
+          snapcrack_matrix_registration_token: "ci-registration-token"
+          snapcrack_matrix_log_level: INFO
+          VARS
+          ansible-playbook -i /tmp/matrixci/inventory.ini snapcrack.yml --tags server
+          curl -fsS http://127.0.0.1:8089/_matrix/client/versions > /dev/null
+
+      - name: Unit tests against Synapse
+        env:
+          SNAPCRACK_TEST_MATRIX: http://127.0.0.1:8089
+          SNAPCRACK_TEST_MATRIX_TOKEN: ci-registration-token
+        run: |
+          ./gradlew testMatrixDebugUnitTest --tests '*MatrixRestTest'
+          grep -q 'skipped="0"' app/build/test-results/testMatrixDebugUnitTest/*MatrixRestTest.xml
+
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Device test on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          # 10.0.2.2 is the machine running the emulator, where Synapse listens on port 8089.
+          script: ./gradlew connectedMatrixDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.matrixServer=http://10.0.2.2:8089 -Pandroid.testInstrumentationRunnerArguments.matrixToken=ci-registration-token
+
+      - name: Check that the device test really ran
+        run: |
+          f=$(find app/build/outputs/androidTest-results -name 'TEST-*.xml' | head -1)
+          test -n "$f" || { echo "no device test results"; exit 1; }
+          head -5 "$f"
+          grep -q 'tests="1"' "$f" && grep -q 'skipped="0"' "$f" && grep -q 'failures="0"' "$f"
+
+      - name: Synapse log
+        if: failure()
+        run: cd /opt/snapcrack && sudo docker compose logs --tail 300 synapse
+
+      - name: Upload device test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: matrix-device-test-${{ github.run_number }}
+          path: |
+            app/build/reports/androidTests/
+            app/build/outputs/androidTest-results/
+          if-no-files-found: ignore
+          retention-days: 14

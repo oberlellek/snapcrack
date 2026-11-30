@@ -22,11 +22,35 @@ Flüssig, ohne Werbung, ohne Feed, Ende-zu-Ende-verschlüsselt und so viel wie m
 
 * **Neuester Build vom `main`-Branch:** [`snapcrack.apk`](../../releases/download/latest-build/snapcrack.apk) direkt auf dem Handy herunterladen und öffnen.
   Android fragt einmal nach der Erlaubnis, Apps aus dieser Quelle zu installieren.
-* **Build eines bestimmten Commits oder Branches:** unter *Actions* den Lauf öffnen, Artefakt `snapcrack-<nr>` herunterladen (ZIP mit `snapcrack.apk` und `snapcrack-debug.apk`).
+* **Build eines bestimmten Commits oder Branches:** unter *Actions* den Lauf öffnen, Artefakt `snapcrack-<nr>` herunterladen (ZIP mit `snapcrack.apk`, `snapcrack-debug.apk` und `snapcrack-matrix.apk`).
 * Tipp für automatische Updates: [Obtainium](https://github.com/ImranR98/Obtainium) mit der Repo-URL und „Pre-Releases einbeziehen“.
 
 `snapcrack.apk` ist der optimierte Release-Build: **damit Performance testen.**
 `snapcrack-debug.apk` lässt sich parallel installieren (eigenes Icon-Label, Paket `…snapcrack.debug`). Er ist deutlich langsamer und nur zur Fehlersuche gedacht.
+
+## Matrix-Testversion („Snapcrack Matrix“)
+
+Eine zweite Variante der App, die statt des eigenen Briefkasten-Servers das [Matrix](https://matrix.org)-Protokoll nutzt
+(Synapse als Server, Verschlüsselung und Sync über das [Matrix Rust SDK](https://github.com/matrix-org/matrix-rust-sdk)).
+Kamera, Filter, Chats und Snap-Viewer sind dieselben. Sie lässt sich **parallel** zur normalen App installieren
+(Paket `…snapcrack.matrix`): [`snapcrack-matrix.apk`](../../releases/download/latest-build/snapcrack-matrix.apk).
+
+**Was anders ist**
+
+* **Konto mit Passwort, mehrere Geräte.** Auf einem weiteren Handy mit Benutzername und Passwort anmelden; danach das
+  neue Gerät auf einem schon angemeldeten bestätigen: Dort erscheint eine Anfrage, beide zeigen 7 Emojis, die man
+  vergleicht. Ohne anderes Gerät geht es mit dem **Wiederherstellungsschlüssel**, den die App beim Anlegen des Kontos
+  einmal anzeigt. Erst bestätigte Geräte bekommen die Schlüssel für neue Snaps, und Freunde vertrauen ihnen.
+* **Neu installieren / Handy verloren:** einfach wieder anmelden und mit dem anderen Gerät oder dem Schlüssel bestätigen.
+* **Freunde verifizieren** per Emoji-Vergleich (Freundes-Details), statt die Sicherheitsnummer abzulesen.
+* **Löschen:** Ein angesehener Snap wird auf dem Server gelöscht (Redaction). Alles andere löscht der Server nach
+  7 Tagen. Ansehen auf einem Gerät gilt für alle Geräte des Kontos.
+* **Der Server weiß mehr als der Briefkasten:** wer mit wem in einem Raum ist, wann Nachrichten kommen, welche Geräte
+  ein Konto hat. Inhalte, Bilder und Dateinamen bleiben Ende-zu-Ende-verschlüsselt.
+* Die APK ist größer (~58 MB statt ~7 MB), weil das Matrix SDK als native Bibliothek mitkommt.
+
+Einrichten: Server siehe [`deploy/README.md`](deploy/README.md#matrix-homeserver-für-die-testversion-snapcrack-matrix),
+in der App „Konto erstellen“ mit Matrix-Server, Benutzername, Passwort und Registrierungs-Token.
 
 ## Bedienung
 
@@ -93,25 +117,40 @@ Chats bleiben nur lokal auf den Handys. Private Schlüssel und der Login-Token l
 ## Bauen
 
 ```bash
-./gradlew assembleRelease        # app/build/outputs/apk/release/app-release.apk
-./gradlew testDebugUnitTest lintDebug
+./gradlew assembleClassicRelease   # app/build/outputs/apk/classic/release/app-classic-release.apk
+./gradlew assembleMatrixRelease    # Matrix-Testversion
+./gradlew testClassicDebugUnitTest testMatrixDebugUnitTest lintClassicDebug lintMatrixDebug
 ```
+
+Die App gibt es in zwei Varianten (Product Flavors): `classic` mit eigenem Server und `matrix`. Gemeinsamer Code
+liegt in `app/src/main`, der jeweilige `Messenger` und die Bildschirme für Konto und Einstellungen in `app/src/classic`
+bzw. `app/src/matrix`.
 
 Mit laufendem Server testen die Integrationstests das komplette Protokoll, inklusive zweier simulierter Handys (Robolectric):
 
 ```bash
 (cd server && SNAPCRACK_DATA_DIR=/tmp/snapcrack SNAPCRACK_INVITE_CODE=integration-invite SNAPCRACK_LISTEN=127.0.0.1:18080 go run .) &
-SNAPCRACK_TEST_SERVER=http://127.0.0.1:18080 SNAPCRACK_TEST_INVITE=integration-invite ./gradlew testDebugUnitTest
+SNAPCRACK_TEST_SERVER=http://127.0.0.1:18080 SNAPCRACK_TEST_INVITE=integration-invite ./gradlew testClassicDebugUnitTest
+```
+
+Für die Matrix-Variante: `SNAPCRACK_TEST_MATRIX=http://127.0.0.1:8089 SNAPCRACK_TEST_MATRIX_TOKEN=<token> ./gradlew testMatrixDebugUnitTest`
+gegen einen Synapse, und der Gerätetest (zwei Freunde, Snaps, zweites Gerät per Emoji-Vergleich) auf Emulator oder Handy:
+
+```bash
+./gradlew connectedMatrixDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.matrixServer=http://10.0.2.2:8089 \
+  -Pandroid.testInstrumentationRunnerArguments.matrixToken=<token>
 ```
 
 Benötigt JDK 21 und das Android SDK (Plattform `android-37.2`).
 
 ### CI
 
-[`.github/workflows/android.yml`](.github/workflows/android.yml) baut bei jedem Push beide APKs, startet einen Testserver, führt alle Tests
-(inklusive Integrationstests) und Lint aus und prüft alle Shader mit `glslangValidator`.
-[`.github/workflows/server.yml`](.github/workflows/server.yml) testet den Server, baut das Docker-Image und prüft das Ansible-Playbook.
-Auf `main` wird außerdem das Pre-Release `latest-build` mit der aktuellen APK ersetzt.
+[`.github/workflows/android.yml`](.github/workflows/android.yml) baut bei jedem Push die APKs beider Varianten, startet einen Testserver, führt alle Tests
+(inklusive Integrationstests) und Lint aus und prüft alle Shader mit `glslangValidator`. Ein zweiter Job setzt Synapse mit der
+Ansible-Rolle auf und lässt den Matrix-Gerätetest auf einem Android-Emulator laufen.
+[`.github/workflows/server.yml`](.github/workflows/server.yml) testet den Server, baut das Docker-Image, prüft das Ansible-Playbook und spielt das
+komplette Deployment (Server, ntfy, Synapse, nginx, fail2ban) auf dem Runner durch.
+Auf `main` wird außerdem das Pre-Release `latest-build` mit den aktuellen APKs ersetzt.
 
 ### Signatur
 

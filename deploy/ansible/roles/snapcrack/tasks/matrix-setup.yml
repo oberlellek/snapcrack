@@ -1,0 +1,84 @@
+# Runs after the containers are up: restart Synapse on config changes, make sure the admin
+# account exists, and keep exactly one registration token (the configured one). Imported from main.yml.
+
+- name: Restart Synapse after configuration changes
+  ansible.builtin.command:
+    cmd: docker compose restart synapse
+    chdir: "{{ snapcrack_dir }}"
+  when: snapcrack_synapse_config.changed
+
+- name: Wait until Synapse answers
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ snapcrack_matrix_port }}/health"
+  register: synapse_health
+  until: synapse_health.status == 200
+  retries: 45
+  delay: 2
+
+# Only used by this role (through the local port, the admin API is not reachable via nginx).
+- name: Create the Synapse admin account
+  ansible.builtin.command:
+    cmd: >-
+      docker compose exec -T synapse register_new_matrix_user --config /data/homeserver.yaml
+      --user snapcrack-admin --password {{ snapcrack_matrix_secrets.admin_password | quote }} --admin
+      http://localhost:8008
+    chdir: "{{ snapcrack_dir }}"
+  register: synapse_admin
+  changed_when: synapse_admin.rc == 0
+  failed_when: synapse_admin.rc != 0 and 'already taken' not in (synapse_admin.stdout + synapse_admin.stderr)
+  no_log: true
+
+- name: Log in as admin
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ snapcrack_matrix_port }}/_matrix/client/v3/login"
+    method: POST
+    body_format: json
+    body:
+      type: m.login.password
+      identifier: { type: m.id.user, user: snapcrack-admin }
+      password: "{{ snapcrack_matrix_secrets.admin_password }}"
+      device_id: ANSIBLE
+      initial_device_display_name: Ansible
+  register: synapse_login
+  no_log: true
+
+- name: Manage the registration token
+  vars:
+    admin_api: "http://127.0.0.1:{{ snapcrack_matrix_port }}/_synapse/admin/v1/registration_tokens"
+    auth_header: { Authorization: "Bearer {{ synapse_login.json.access_token }}" }
+  block:
+    - name: List registration tokens
+      ansible.builtin.uri:
+        url: "{{ admin_api }}"
+        headers: "{{ auth_header }}"
+      register: synapse_tokens
+      no_log: true
+
+    - name: Revoke other registration tokens
+      ansible.builtin.uri:
+        url: "{{ admin_api }}/{{ item }}"
+        method: DELETE
+        headers: "{{ auth_header }}"
+      loop: "{{ synapse_tokens.json.registration_tokens | map(attribute='token') | reject('equalto', snapcrack_matrix_registration_token) | list }}"
+      changed_when: true
+      no_log: true
+
+    - name: Create the registration token
+      ansible.builtin.uri:
+        url: "{{ admin_api }}/new"
+        method: POST
+        headers: "{{ auth_header }}"
+        body_format: json
+        body: { token: "{{ snapcrack_matrix_registration_token }}" }
+      when: snapcrack_matrix_registration_token not in (synapse_tokens.json.registration_tokens | map(attribute='token') | list)
+      changed_when: true
+      no_log: true
+
+  always:
+    - name: Log out admin
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ snapcrack_matrix_port }}/_matrix/client/v3/logout"
+        method: POST
+        headers: { Authorization: "Bearer {{ synapse_login.json.access_token }}" }
+      failed_when: false
+      no_log: true

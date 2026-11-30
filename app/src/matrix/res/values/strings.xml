@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The Matrix test version installs next to the classic app; the name tells them apart. -->
+    <string name="app_name">Snapcrack Matrix</string>
+</resources>

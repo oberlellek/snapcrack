@@ -118,3 +118,39 @@ server {
 }
 {% endif %}
 {% endif %}
+{% if snapcrack_matrix_enabled %}
+
+# --- Matrix homeserver (Synapse) for the "Snapcrack Matrix" test version ---
+{{ http_server(snapcrack_matrix_domain) }}
+{% if tls_ready[snapcrack_matrix_domain] %}
+server {
+{{ tls(snapcrack_matrix_domain) }}
+    client_max_body_size {{ snapcrack_matrix_max_upload_mb + 16 }}m;
+
+    # Client API and media. Federation (/_matrix/federation, /_matrix/key) is not served by
+    # Synapse here, and the admin API (/_synapse/admin) is only reachable on the server itself.
+    location ~ ^(/_matrix/|/_synapse/client/) {
+        proxy_pass http://127.0.0.1:{{ snapcrack_matrix_port }};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_request_buffering off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+
+    location = /.well-known/matrix/client {
+        default_type application/json;
+        add_header Access-Control-Allow-Origin "*" always;
+        return 200 '{"m.homeserver":{"base_url":"https://{{ snapcrack_matrix_domain }}"}}';
+    }
+
+    # Everything else is scanners: answered here and logged for fail2ban, like on the API domain.
+    location / {
+        access_log {{ snapcrack_nginx_junk_log }};
+        return 404;
+    }
+}
+{% endif %}
+{% endif %}

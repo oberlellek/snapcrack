@@ -27,6 +27,22 @@ android {
         targetSdk = 37
         versionCode = ciVersionCode
         versionName = "0.1.0-proto.$ciVersionCode"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    // "classic": the app as it is, with the own Snapcrack server.
+    // "matrix": test version on a Matrix homeserver (accounts with password, several devices per
+    // account confirmed by comparing emojis). Separate app ID, so both can be installed at once.
+    flavorDimensions += "backend"
+    productFlavors {
+        create("classic") {
+            dimension = "backend"
+        }
+        create("matrix") {
+            dimension = "backend"
+            applicationIdSuffix = ".matrix"
+            versionNameSuffix = "-matrix"
+        }
     }
 
     signingConfigs {
@@ -75,11 +91,24 @@ android {
             // Integration test against a locally running server (see ProtocolIntegrationTest).
             it.environment("SNAPCRACK_TEST_SERVER", System.getenv("SNAPCRACK_TEST_SERVER") ?: "")
             it.environment("SNAPCRACK_TEST_INVITE", System.getenv("SNAPCRACK_TEST_INVITE") ?: "")
+            // Same for the Matrix homeserver (see MatrixRestTest).
+            it.environment("SNAPCRACK_TEST_MATRIX", System.getenv("SNAPCRACK_TEST_MATRIX") ?: "")
+            it.environment("SNAPCRACK_TEST_MATRIX_TOKEN", System.getenv("SNAPCRACK_TEST_MATRIX_TOKEN") ?: "")
         }
     }
 
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+    }
+}
+
+// The Matrix SDK brings native code for four ABIs (~180 MB). Phones only need arm64; debug
+// builds also keep x86_64 for the emulator tests in CI.
+androidComponents {
+    onVariants(selector().withFlavor("backend" to "matrix")) { variant ->
+        val keep = if (variant.buildType == "release") setOf("arm64-v8a") else setOf("arm64-v8a", "x86_64")
+        val drop = setOf("armeabi-v7a", "x86", "x86_64", "arm64-v8a") - keep
+        variant.packaging.jniLibs.excludes.addAll(drop.map { "/lib/$it/**" })
     }
 }
 
@@ -119,6 +148,11 @@ dependencies {
         exclude(group = "com.google.crypto.tink", module = "tink")
     }
 
+    "matrixImplementation"(libs.matrix.sdk)
+
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
+    androidTestImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.ext.junit)
 }

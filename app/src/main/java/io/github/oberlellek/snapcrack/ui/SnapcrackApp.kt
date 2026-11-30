@@ -197,6 +197,9 @@ fun SnapcrackApp(
         }
     }
 
+    // Version-specific dialogs (e.g. confirming a new device in the Matrix version).
+    FlavorOverlay(messenger)
+
     crash?.let { report ->
         CrashDialog(report = report, onDismiss = { crash = null })
     }

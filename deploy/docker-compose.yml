@@ -31,3 +31,43 @@ services:
       - ./ntfy:/var/cache/ntfy
     ports:
       - "127.0.0.1:${NTFY_PORT:-8088}:80"
+
+  # Optional, for the "Snapcrack Matrix" test version: a closed Matrix homeserver (Synapse) with
+  # its own Postgres. Enabled with COMPOSE_PROFILES=matrix in .env (comma-separated with ntfy).
+  matrix-db:
+    image: postgres:18.7-alpine
+    profiles: ["matrix"]
+    restart: unless-stopped
+    env_file:
+      - path: matrix-db.env
+        required: false
+    environment:
+      POSTGRES_USER: synapse
+      POSTGRES_DB: synapse
+      # Synapse requires the C collation.
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --lc-collate=C --lc-ctype=C"
+    volumes:
+      - ./matrix/db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "synapse", "-d", "synapse"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  synapse:
+    image: ghcr.io/element-hq/synapse:v1.166.0
+    profiles: ["matrix"]
+    restart: unless-stopped
+    depends_on:
+      matrix-db:
+        condition: service_healthy
+    environment:
+      SYNAPSE_CONFIG_PATH: /data/homeserver.yaml
+    volumes:
+      - ./matrix/data:/data
+    extra_hosts:
+      # Synapse delivers pushes to the ntfy domain. Inside the container that name points at
+      # this host, so they go through nginx here instead of a public or loopback address.
+      - "${NTFY_HOST:-ntfy.invalid}:host-gateway"
+    ports:
+      - "127.0.0.1:${MATRIX_PORT:-8089}:8008"
