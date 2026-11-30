@@ -461,13 +461,24 @@ class Messenger(
 
     /** Asks the account's other (confirmed) devices to confirm this one by comparing emojis. */
     fun verifyThisDevice() {
-        scope.launch { ensureVerifier()?.requestOwnDevice() ?: run { _problem.value = NOT_READY } }
+        scope.launch { readyVerifier()?.requestOwnDevice() ?: run { _problem.value = NOT_READY } }
     }
 
     /** Compares emojis with a friend; afterwards their devices are trusted, and changes are noticed. */
     fun verifyFriend(userId: String) {
-        scope.launch { ensureVerifier()?.requestUser(userId) ?: run { _problem.value = NOT_READY } }
+        scope.launch { readyVerifier()?.requestUser(userId) ?: run { _problem.value = NOT_READY } }
     }
+
+    /** Right after login encryption may still be setting up; wait for it a little. */
+    private suspend fun readyVerifier(): MatrixVerification? =
+        withTimeoutOrNull(30_000) {
+            var v = ensureVerifier()
+            while (v == null) {
+                delay(1_000)
+                v = ensureVerifier()
+            }
+            v
+        }
 
     fun acceptVerification() = verifier?.accept()
     fun declineVerification() = verifier?.decline()

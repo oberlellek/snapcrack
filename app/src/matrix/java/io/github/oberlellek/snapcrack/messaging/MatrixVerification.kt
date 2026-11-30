@@ -3,6 +3,8 @@ package io.github.oberlellek.snapcrack.messaging
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -62,10 +64,41 @@ class MatrixVerification(
 
     fun requestUser(userId: String) = request(ownDevice = false) { controller.requestUserVerification(userId) }
 
+    private var resendJob: Job? = null
+
+    /** When an unanswered request was last withdrawn; its "cancelled" callback may come a bit later. */
+    @Volatile
+    private var withdrawnAt = 0L
+
+    /**
+     * Sends the request, and sends it again if nobody answers: a device that does not know the
+     * new device's keys yet (right after its login) silently ignores the request.
+     */
     private fun request(ownDevice: Boolean, call: suspend () -> Unit) {
         requestedByUs = true
         _state.value = Verification.Waiting(ownDevice)
-        run("Anfrage konnte nicht gesendet werden") { call() }
+        resendJob?.cancel()
+        resendJob = scope.launch {
+            repeat(RESEND_ATTEMPTS) { attempt ->
+                try {
+                    if (attempt > 0) {
+                        // Withdraw the unanswered request (its "cancelled" callback is expected).
+                        withdrawnAt = System.currentTimeMillis()
+                        runCatching { controller.cancelVerification() }
+                        _state.value = Verification.Waiting(ownDevice)
+                    }
+                    call()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Verification request failed", e)
+                    _state.value = Verification.Failed("Anfrage konnte nicht gesendet werden: ${e.message ?: e.javaClass.simpleName}")
+                    return@launch
+                }
+                delay(RESEND_AFTER_MS)
+                if (_state.value !is Verification.Waiting) return@launch
+            }
+        }
     }
 
     fun accept() {
@@ -93,11 +126,13 @@ class MatrixVerification(
     }
 
     fun cancel() {
+        resendJob?.cancel()
         _state.value = null
         run(null) { controller.cancelVerification() }
     }
 
     fun dismiss() {
+        resendJob?.cancel()
         _state.value = null
         requestedByUs = false
         incoming = null
@@ -130,6 +165,7 @@ class MatrixVerification(
     }
 
     override fun didAcceptVerificationRequest() {
+        resendJob?.cancel()
         _state.value = Verification.Starting
         // The side that asked starts the emoji comparison.
         if (requestedByUs) run("Emoji-Vergleich konnte nicht starten") { controller.startSasVerification() }
@@ -156,6 +192,7 @@ class MatrixVerification(
     }
 
     override fun didCancel() {
+        if (System.currentTimeMillis() - withdrawnAt < 5_000) return
         if (_state.value !is Verification.Failed) _state.value = Verification.Failed("Die Bestätigung wurde abgebrochen.")
     }
 
@@ -165,6 +202,8 @@ class MatrixVerification(
 
     companion object {
         private const val TAG = "Verification"
+        private const val RESEND_ATTEMPTS = 4
+        private const val RESEND_AFTER_MS = 15_000L
 
         /** German names of the 64 SAS emojis, in the order of the Matrix spec. */
         val GERMAN_NAMES = listOf(
