@@ -59,10 +59,8 @@ import org.matrix.rustcomponents.sdk.RecoveryStateListener
 import org.matrix.rustcomponents.sdk.Room
 import org.matrix.rustcomponents.sdk.RoomInfo
 import org.matrix.rustcomponents.sdk.RoomInfoListener
-import org.matrix.rustcomponents.sdk.RoomListEntriesDynamicFilterKind
-import org.matrix.rustcomponents.sdk.RoomListEntriesListener
-import org.matrix.rustcomponents.sdk.RoomListEntriesUpdate
-import org.matrix.rustcomponents.sdk.RoomListEntriesWithDynamicAdaptersResult
+import org.matrix.rustcomponents.sdk.RoomListLoadingState
+import org.matrix.rustcomponents.sdk.RoomListLoadingStateListener
 import org.matrix.rustcomponents.sdk.RoomListServiceState
 import org.matrix.rustcomponents.sdk.RoomListServiceStateListener
 import org.matrix.rustcomponents.sdk.RoomMember
@@ -148,7 +146,6 @@ class Messenger(
     @Volatile private var client: Client? = null
     @Volatile private var syncService: SyncService? = null
     @Volatile private var verifier: MatrixVerification? = null
-    private var roomList: RoomListEntriesWithDynamicAdaptersResult? = null
     /** Listener registrations; dropping them would stop the listeners. */
     private val handles = mutableListOf<TaskHandle>()
     private val roomListState = MutableStateFlow(RoomListServiceState.INITIAL)
@@ -208,6 +205,13 @@ class Messenger(
                 clientReady.complete(Unit)
             }
             if (inForeground) startSync()
+        }
+        // Safety net next to the room count and per-room listeners: now and then compare anyway.
+        scope.launch {
+            while (true) {
+                delay(RECONCILE_EVERY_MS)
+                if (inForeground && client != null) scheduleReconcile()
+            }
         }
         scope.launch {
             for (request in reconcileRequests) {
@@ -502,7 +506,6 @@ class Messenger(
         storedRooms = emptySet()
         roomsSettling = false
         retries.clear()
-        roomList = null
         syncService = null
         verifier = null
         client?.let { runCatching { it.destroy() } }
@@ -666,13 +669,15 @@ class Messenger(
                 }
             })
         }
-        // Any change in the room list (invites, someone joined or left) updates friends and requests.
-        val entries = rooms.allRooms().entriesWithDynamicAdapters(500u, object : RoomListEntriesListener {
-            override fun onUpdate(roomEntriesUpdate: List<RoomListEntriesUpdate>) = scheduleReconcile()
+        // A room more or less (a request came in, a room was left) updates friends and requests;
+        // changes inside a room (the friend accepted or left) come from the per-room listeners
+        // (watchRoomInfo). Deliberately not the SDK's room list entries stream: in SDK 26.11.17
+        // its handling of room info updates (merge_stream_and_receiver in matrix-sdk-ui's
+        // room_list.rs) crashed the app in native code on both test phones.
+        val loading = rooms.allRooms().loadingState(object : RoomListLoadingStateListener {
+            override fun onUpdate(state: RoomListLoadingState) = scheduleReconcile()
         })
-        entries.controller().setFilter(RoomListEntriesDynamicFilterKind.NonLeft)
-        roomList = entries
-        synchronized(handles) { handles += entries.entriesStream() }
+        synchronized(handles) { handles += loading.stateStream }
         syncService = service
         service
     }
@@ -1528,11 +1533,12 @@ class Messenger(
         /**
          * How long a room that just appeared here (a friend request was sent or received, a
          * request was accepted) is left alone before the app reads its members, opens its
-         * timeline or subscribes to it. Right after creating or joining a room, and when an
-         * invite arrives, the SDK has not finished setting the room up yet; calling into such a
-         * room crashed the app in native code (also seen by others: matrix-rust-sdk issue 7265).
+         * timeline or subscribes to it. Right after creating or joining a room the SDK has not
+         * finished setting it up; others saw native crashes when opening a timeline then
+         * (matrix-rust-sdk issue 7265).
          */
         private const val SETTLE_MS = 5_000L
+        private const val RECONCILE_EVERY_MS = 30_000L
         private const val PUSH_PREFS = "matrix_push"
         private const val WAKE_EVENT = "io.github.oberlellek.snapcrack.wake"
         private const val NOT_READY = "Die Verschlüsselung wird noch eingerichtet, bitte gleich nochmal versuchen"
