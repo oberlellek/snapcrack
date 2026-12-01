@@ -254,6 +254,10 @@ fun SettingsScreen(messenger: Messenger, onBack: () -> Unit, onAccountDeleted: (
     }
 
     if (confirmLogout) {
+        // Needed for the warning below; the list may not have loaded when the screen opened.
+        LaunchedEffect(Unit) {
+            if (devices == null && account != null) devices = messenger.devices().getOrNull()
+        }
         val onlyDevice = devices?.size == 1
         AlertDialog(
             onDismissRequest = { confirmLogout = false },
@@ -261,9 +265,16 @@ fun SettingsScreen(messenger: Messenger, onBack: () -> Unit, onAccountDeleted: (
             text = {
                 Text(
                     "Chats und Snaps auf diesem Gerät werden gelöscht. Deine anderen Geräte bleiben angemeldet." +
+                        if (onlyDevice) {
+                            "\n\nAchtung: Das ist dein einziges angemeldetes Gerät. Nachrichten und Snaps, die ankommen, " +
+                                "solange du nirgends angemeldet bist, kannst du später nicht lesen – auch nicht mit dem " +
+                                "Wiederherstellungsschlüssel. Für sie bekommt kein Gerät von dir einen Schlüssel."
+                        } else {
+                            ""
+                        } +
                         if (onlyDevice && security.recovery != RecoveryState.ENABLED) {
-                            "\n\nAchtung: Das ist dein einziges Gerät und es gibt keinen Wiederherstellungsschlüssel. " +
-                                "Nach dem Abmelden kann ein neues Gerät nicht bestätigt werden."
+                            "\n\nEs gibt außerdem keinen Wiederherstellungsschlüssel: Nach dem Abmelden kann ein neues " +
+                                "Gerät nicht bestätigt werden."
                         } else {
                             ""
                         },

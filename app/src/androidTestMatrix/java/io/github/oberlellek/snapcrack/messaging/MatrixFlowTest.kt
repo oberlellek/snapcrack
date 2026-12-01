@@ -66,7 +66,7 @@ class MatrixFlowTest {
         fun device(name: String) = Messenger(context, "$name$run", PlainBox).also { it.onForeground() }
 
         val anna = device("anna")
-        val ben = device("ben")
+        var ben = device("ben")
         anna.register(server, "anna_$run", password, token).getOrThrow()
         ben.register(server, "ben_$run", password, token).getOrThrow()
         val annaId = anna.account.value!!.userId
@@ -181,6 +181,23 @@ class MatrixFlowTest {
         until("third device confirmed") { anna3.security.value.device == VerificationState.VERIFIED }
         val devices = anna.devices().getOrThrow()
         assertEquals(3, devices.size)
+
+        // Ben signs out of his only device. What Anna sends meanwhile, no device of his gets a key
+        // for - not even his backup. After signing in again the chat says so instead of leaving
+        // the message out without a word.
+        val benRecoveryKey = ben.enableRecovery().getOrThrow()
+        ben.logout().getOrThrow()
+        anna.sendText(benId, "Während Ben weg ist")
+        until("sent while Ben is away") {
+            anna.db.items(benId).any { it.outgoing && it.text == "Während Ben weg ist" && it.status == Item.STATUS_SENT }
+        }
+        ben = device("ben2")
+        ben.login(server, "ben_$run", password).getOrThrow()
+        ben.recover(benRecoveryKey).getOrThrow()
+        until("Ben's chat says a message cannot be read", timeoutMs = 120_000) {
+            ben.db.items(annaId).any { it.kind == Item.KIND_EVENT && it.text.orEmpty().contains("kann hier nicht gelesen werden") }
+        }
+        assertTrue(ben.db.items(annaId).none { it.text == "Während Ben weg ist" })
 
         // Ben lost all his devices and resets his identity (with his password): Anna, who had
         // verified him, sees that his identity changed.

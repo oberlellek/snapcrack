@@ -233,6 +233,9 @@ class Db(context: Context, name: String = "snapcrack.db") : SQLiteOpenHelper(con
         writableDatabase.delete("items", "peer_id = ?", arrayOf(peerId))
     }
 
+    /** Returns true if there was such an item. */
+    fun deleteItem(id: String): Boolean = writableDatabase.delete("items", "id = ?", arrayOf(id)) > 0
+
     fun deleteFriend(userId: String) {
         writableDatabase.delete("friends", "user_id = ?", arrayOf(userId))
     }

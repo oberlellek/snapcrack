@@ -52,6 +52,7 @@ import org.matrix.rustcomponents.sdk.Membership
 import org.matrix.rustcomponents.sdk.MembershipState
 import org.matrix.rustcomponents.sdk.MessageType
 import org.matrix.rustcomponents.sdk.MsgLikeKind
+import org.matrix.rustcomponents.sdk.EncryptedMessage
 import org.matrix.rustcomponents.sdk.PusherIdentifiers
 import org.matrix.rustcomponents.sdk.PusherKind
 import org.matrix.rustcomponents.sdk.RecoveryState
@@ -79,6 +80,7 @@ import org.matrix.rustcomponents.sdk.TimelineItemContent
 import org.matrix.rustcomponents.sdk.TimelineListener
 import org.matrix.rustcomponents.sdk.VerificationState
 import org.matrix.rustcomponents.sdk.VerificationStateListener
+import uniffi.matrix_sdk_crypto.UtdCause
 import java.io.File
 import java.security.SecureRandom
 import java.util.Base64
@@ -1218,6 +1220,10 @@ class Messenger(
         val own: Boolean,
         val timestamp: Long,
         val message: MatrixContent.Message?,
+        /** Encrypted and not decryptable (yet): why, as far as the SDK knows. */
+        val unreadable: UtdCause? = null,
+        /** Deleted (a snap after viewing): a placeholder for it is no longer needed. */
+        val redacted: Boolean = false,
     )
 
     /** Follows the timeline of one friend's room and turns new events into chat items. */
@@ -1283,12 +1289,20 @@ class Messenger(
             val event = item.asEvent() ?: return null
             val eventId = (event.eventOrTransactionId as? EventOrTransactionId.EventId)?.eventId ?: return null // not sent yet
             val content = (event.content as? TimelineItemContent.MsgLike)?.content ?: return null
+            val timestamp = event.timestamp.toLong()
             val message = when (val kind = content.kind) {
                 is MsgLikeKind.Message -> parseMessage(event.lazyProvider.debugInfo().originalJson, eventId, kind)
-                else -> null // redacted (deleted after viewing), not decryptable (yet), ...
+                is MsgLikeKind.UnableToDecrypt -> {
+                    val cause = (kind.msg as? EncryptedMessage.MegolmV1AesSha2)?.cause ?: UtdCause.UNKNOWN
+                    // From before the friendship: nothing that belongs in the chat.
+                    if (cause == UtdCause.SENT_BEFORE_WE_JOINED) return null
+                    return IncomingEvent(eventId, event.sender, event.isOwn, timestamp, null, unreadable = cause)
+                }
+                is MsgLikeKind.Redacted -> return IncomingEvent(eventId, event.sender, event.isOwn, timestamp, null, redacted = true)
+                else -> null
             }
             if (message == null && content.kind !is MsgLikeKind.Message) return null
-            return IncomingEvent(eventId, event.sender, event.isOwn, event.timestamp.toLong(), message)
+            return IncomingEvent(eventId, event.sender, event.isOwn, timestamp, message)
         }
     }
 
@@ -1311,7 +1325,17 @@ class Messenger(
     private suspend fun process(watcher: RoomWatcher, events: List<IncomingEvent>): Unit = processMutex.withLock {
         var anything = false
         for (event in events) {
+            if (event.redacted) {
+                if (db.deleteItem(unreadableItemId(event.eventId))) anything = true
+                continue
+            }
             if (index.isProcessed(event.eventId)) continue
+            event.unreadable?.let { cause ->
+                // Not marked as processed: the SDK keeps trying (e.g. keys from the backup), and
+                // a message that can be read after all is handled like any other.
+                scheduleUnreadableNote(watcher, event, cause)
+                continue
+            }
             val message = event.message
             val done = if (message == null) true else try {
                 handle(watcher, event, message)
@@ -1324,6 +1348,8 @@ class Messenger(
             if (done) {
                 index.markProcessed(event.eventId)
                 retries.remove(event.eventId)
+                // It could not be read at first; now it could.
+                db.deleteItem(unreadableItemId(event.eventId))
             } else {
                 retries[event.eventId] = watcher to event
             }
@@ -1461,6 +1487,58 @@ class Messenger(
         }
     }
 
+    private fun unreadableItemId(eventId: String) = "unreadable:$eventId"
+
+    /** Events waiting to be shown as "cannot be read" (see [UNREADABLE_AFTER_MS]). */
+    private val unreadablePending: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /**
+     * A message that this device cannot decrypt gets a note in the chat instead of silently
+     * missing - but only if it stays unreadable for a while: usually its key just arrives a
+     * moment later (or comes from the key backup after a login).
+     */
+    private fun scheduleUnreadableNote(watcher: RoomWatcher, event: IncomingEvent, cause: UtdCause) {
+        val peer = watcher.peerId
+        if (!event.own && event.sender != peer) return
+        val itemId = unreadableItemId(event.eventId)
+        if (db.item(itemId) != null || !unreadablePending.add(event.eventId)) return
+        scope.launch {
+            try {
+                delay(UNREADABLE_AFTER_MS)
+                processMutex.withLock {
+                    if (index.isProcessed(event.eventId)) return@withLock // readable after all
+                    val friend = db.friend(peer) ?: return@withLock
+                    val note = Item(
+                        id = itemId, peerId = peer, outgoing = false, kind = Item.KIND_EVENT,
+                        text = unreadableText(cause, friend.username, event.own),
+                        status = Item.STATUS_READ, createdAt = event.timestamp,
+                    )
+                    if (db.insertItem(note)) {
+                        AppLog.i(TAG, "Event ${event.eventId} stays unreadable ($cause)")
+                        changed()
+                    }
+                }
+            } finally {
+                unreadablePending.remove(event.eventId)
+            }
+        }
+    }
+
+    private fun unreadableText(cause: UtdCause, friend: String, own: Boolean): String {
+        val what = if (own) "Eine Nachricht, die du von einem anderen Gerät gesendet hast," else "Eine Nachricht von $friend"
+        val why = when (cause) {
+            UtdCause.WITHHELD_FOR_UNVERIFIED_OR_INSECURE_DEVICE ->
+                "Sie wurde diesem Gerät vorenthalten, weil es noch nicht bestätigt war."
+            UtdCause.VERIFICATION_VIOLATION ->
+                "Der Schlüssel des Absenders hat sich geändert, seit ihr euch bestätigt habt."
+            UtdCause.UNSIGNED_DEVICE, UtdCause.UNKNOWN_DEVICE ->
+                "Sie kam von einem Gerät, das sein Besitzer nicht bestätigt hat."
+            else ->
+                "Vermutlich kam sie, als du auf keinem Gerät angemeldet warst – dann hat kein Gerät von dir einen Schlüssel dafür bekommen."
+        }
+        return "$what kann hier nicht gelesen werden. $why"
+    }
+
     private fun addEvent(peerId: String, text: String) {
         db.insertItem(
             Item(
@@ -1539,6 +1617,9 @@ class Messenger(
          */
         private const val SETTLE_MS = 5_000L
         private const val RECONCILE_EVERY_MS = 30_000L
+
+        /** How long a message may stay undecryptable before the chat says so. */
+        private const val UNREADABLE_AFTER_MS = 20_000L
         private const val PUSH_PREFS = "matrix_push"
         private const val WAKE_EVENT = "io.github.oberlellek.snapcrack.wake"
         private const val NOT_READY = "Die Verschlüsselung wird noch eingerichtet, bitte gleich nochmal versuchen"
